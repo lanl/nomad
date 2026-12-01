@@ -41,13 +41,13 @@ class PageCards(SphinxDirective):
 :class-card: nomad-start-card
 :shadow: none
 
-{{doc}}`{card['title']} </{target}>`
+{{doc}}`{card["title"]} </{target}>`
 ^^^
 ```{{only}} not latex
-![{card['alt']}]({card['image']})
+![{card["alt"]}]({card["image"]})
 ```
 +++
-**{card['subtitle']}**
+**{card["subtitle"]}**
 
 {description}
 :::"""

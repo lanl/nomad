@@ -1454,6 +1454,7 @@ dev = [
 docs = [
     { name = "furo", specifier = ">=2024.8.6" },
     { name = "jupyterlab", specifier = ">=4.4.8" },
+    { name = "livereload", specifier = ">=2.7.1" },
     { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "myst-nb", specifier = ">=1.2.0" },
     { name = "myst-parser", specifier = ">=4.0.1" },
