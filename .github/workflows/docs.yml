@@ -51,7 +51,7 @@ jobs:
         run: uv run --group dev --group docs just docs
       - name: Build docs PDF
         if: github.event_name != 'pull_request'
-        run: uv run --no-dev --group docs just docs-pdf
+        run: uv run --group dev --group docs just docs --format pdf
       - name: Upload docs artifact
         uses: actions/upload-artifact@v7
         with:
@@ -83,7 +83,7 @@ jobs:
       - name: Test documentation publishing
         run: uv run --no-dev --group docs --group test pytest -q test/test_versioned_docs.py
       - name: Build all documentation versions
-        run: uv run --no-dev --group docs sphinx-polyversion docs/poly.py docs/_build/versioned --sequential -v
+        run: uv run --group dev --group docs just docs --versioned
       - name: Upload versioned documentation for review
         uses: actions/upload-artifact@v7
         with:

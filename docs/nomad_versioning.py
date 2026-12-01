@@ -6,8 +6,9 @@ import json
 import os
 
 
-def configure(namespace: dict) -> None:
-    data = json.loads(os.environ["POLYVERSION_DATA"])
+def configure(namespace: dict, data: dict | None = None) -> None:
+    if data is None:
+        data = json.loads(os.environ["POLYVERSION_DATA"])
     current = data["current"]
     namespace.setdefault("html_context", {})["nomad_versions"] = data
     namespace["release"] = current
@@ -20,10 +21,11 @@ def configure(namespace: dict) -> None:
     namespace.setdefault("exclude_patterns", []).append("_versioned")
 
     options = namespace.setdefault("html_theme_options", {})
-    options["source_branch"] = current
+    source_ref = data.get("source_ref", current)
+    options["source_branch"] = source_ref
     repository = namespace["source_repository"]
-    options["source_view_link"] = f"{repository}/blob/{current}/docs/{{filename}}"
-    options["source_edit_link"] = f"{repository}/edit/{current}/docs/{{filename}}"
+    options["source_view_link"] = f"{repository}/blob/{source_ref}/docs/{{filename}}"
+    options["source_edit_link"] = f"{repository}/edit/{source_ref}/docs/{{filename}}"
     if current != data["latest"]:
         options["announcement"] = "Documentation version notice"
 
@@ -31,6 +33,6 @@ def configure(namespace: dict) -> None:
     for name, (url, caption) in namespace.get("extlinks", {}).items():
         if url.startswith(f"{repository}/blob/main/"):
             namespace["extlinks"][name] = (
-                url.replace("/blob/main/", f"/blob/{current}/", 1),
+                url.replace("/blob/main/", f"/blob/{source_ref}/", 1),
                 caption,
             )

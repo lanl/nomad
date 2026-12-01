@@ -67,9 +67,64 @@ def test_selects_stable_tags_and_remote_main(repository):
     assert refs[-1].obj != git(repository, "rev-parse", "main")
 
 
+def test_fetches_remote_tags_without_replacing_local_tags(repository, tmp_path_factory):
+    remote = tmp_path_factory.mktemp("remote")
+    git(remote, "init", "--bare", "-b", "main")
+    git(repository, "remote", "add", "origin", str(remote))
+    git(repository, "push", "origin", "main", "--tags")
+    local_tag = git(repository, "rev-parse", "v1.9.0")
+    git(repository, "commit", "--allow-empty", "-m", "Next release")
+    release = git(repository, "rev-parse", "HEAD")
+    git(
+        repository,
+        "push",
+        "origin",
+        "HEAD:main",
+        "HEAD:refs/tags/v1.11.0",
+        "+HEAD:refs/tags/v1.9.0",
+    )
+
+    refs = asyncio.run(DocumentationGit("main", RELEASE_PATTERN).retrieve(repository))
+    assert {ref.name: ref.obj for ref in refs} == {
+        "v1.9.0": release,
+        "v1.10.0": local_tag,
+        "v1.11.0": release,
+        "main": release,
+    }
+    assert git(repository, "rev-parse", "v1.9.0") == local_tag
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_local_checkout_has_its_own_version(repository, detached):
+    git(repository, "checkout", "-b", "feature/docs")
+    if detached:
+        git(repository, "checkout", "--detach")
+    driver = poly.LocalDriver(
+        repository,
+        repository / "site",
+        vcs=DocumentationGit("main", RELEASE_PATTERN),
+        env=Environment,
+        builder=CommandBuilder(".", []),
+        data_factory=version_data,
+    )
+    asyncio.run(driver.init())
+    assert [ref.name for ref in driver.targets] == [
+        "v1.9.0",
+        "v1.10.0",
+        "main",
+        "local",
+    ]
+    head = git(repository, "rev-parse", "HEAD")
+    for ref in driver.targets:
+        data = version_data(driver, ref, None)
+        assert data["checkout"] == (head[:12] if detached else "feature/docs")
+        assert data["latest"] == "v1.10.0"
+    assert version_data(driver, driver.checkout, None)["source_ref"] == head
+
+
 def test_missing_main_or_releases_fails(repository):
     git(repository, "tag", "-d", "v1.9.0", "v1.10.0")
-    with pytest.raises(RuntimeError, match="Fetch main and the release tags"):
+    with pytest.raises(RuntimeError, match="at least one stable release tag"):
         asyncio.run(DocumentationGit("main", RELEASE_PATTERN).retrieve(repository))
 
 
@@ -129,15 +184,14 @@ def test_failed_revision_prevents_publication(repository, tmp_path):
     assert not (output / "index.html").exists()
 
 
-@pytest.mark.parametrize("current", ["main", "v1.9.0", "v1.10.0"])
+@pytest.mark.parametrize("current", ["main", "v1.9.0", "v1.10.0", "local"])
 def test_version_presentation_and_source_links(monkeypatch, current):
     repository = "https://github.com/lanl/nomad"
-    monkeypatch.setenv(
-        "POLYVERSION_DATA",
-        json.dumps(
-            {"current": current, "latest": "v1.10.0", "releases": ["v1.10.0", "v1.9.0"]}
-        ),
-    )
+    data = {"current": current, "latest": "v1.10.0", "releases": ["v1.10.0", "v1.9.0"]}
+    if current == "local":
+        data["source_ref"] = "abc1234"
+    ref = data.get("source_ref", current)
+    monkeypatch.setenv("POLYVERSION_DATA", json.dumps(data))
     namespace = {
         "source_repository": repository,
         "html_theme_options": {"sidebar_hide_name": True},
@@ -146,8 +200,8 @@ def test_version_presentation_and_source_links(monkeypatch, current):
     configure(namespace)
     options = namespace["html_theme_options"]
     assert options["sidebar_hide_name"] is True
-    assert options["source_branch"] == current
-    assert f"/blob/{current}/docs/" in options["source_view_link"]
-    assert namespace["extlinks"]["repo_file"][0] == f"{repository}/blob/{current}/%s"
+    assert options["source_branch"] == ref
+    assert f"/blob/{ref}/docs/" in options["source_view_link"]
+    assert namespace["extlinks"]["repo_file"] == (f"{repository}/blob/{ref}/%s", "%s")
     assert bool(options.get("announcement")) == (current != "v1.10.0")
     assert namespace["nb_execution_mode"] == "off"

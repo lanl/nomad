@@ -11,39 +11,21 @@ card:
 
 ## Frequent Commands
 
-| Task              | Command                       |
-|:------------------|:----------------------------- |
-| Run Tests         | `uv run just test` |
-| Lint              | `uv run just lint` |
-| Docs (Build)      | `uv run just docs` |
-| Docs (PDF)        | `uv run --no-dev --group docs just docs-pdf` |
-| Docs (Auto-build) | `uv run just docs --live`       |
-| Docs (All Versions) | `uv run --group docs just docs-versioned` |
-| Docs (Notebook)   | `uv run --group docs jupyter lab path/to/notebook.ipynb` |
+| Task | Command |
+| --- | --- |
+| Run tests | `just test` |
+| Lint | `just lint` |
+| Build HTML docs | `just docs` |
+| Build the PDF | `just docs --format pdf` |
+| Preview docs as you edit | `just docs --live` |
+| Build all versions | `just docs --versioned` |
+| Preview all versions | `just docs --live --versioned` |
+| Open a notebook | `uv run --group docs jupyter lab path/to/notebook.ipynb` |
 
-## Versioned documentation
-
-Run `git fetch origin main --tags`, then `make -C docs versioned` to build the
-published site into `docs/_build/versioned`. The build uses `sphinx-polyversion`
-to check out `origin/main` (or local `main` when no remote is available) and each
-stable `vX.X.X` release tag. Each checkout gets its own uv environment using that
-revision's frozen lockfile and documentation dependencies.
-Notebook execution is disabled for this archival build; committed outputs are
-rendered without needing a running model server or GPU.
-
-The site root redirects to `latest/`. That directory is a relative symlink to
-the highest stable release, selected by numeric version rather than tag date.
-The tagged directories retain their version's documentation; `main/` follows
-the development branch. Older releases and `main/` show a banner linking to the
-latest release, and the sidebar provides links to all published versions.
-
-Shared version presentation is applied only to temporary checkouts, so existing
-tags do not need to be changed. A failed version build fails the publication.
-GitHub Actions checks the versioned build on pull requests and publishes it on
-main updates and release publication. Release events use the publishing tooling
-from main while building each version's actual sources. GitHub Pages requires
-an artifact without symlinks, so `actions/upload-pages-artifact` dereferences
-`latest` during upload; the local build retains the symlink.
+```{tip}
+If [just](https://just.systems) is not installed, prefix its commands with
+`uv run`. For example, use `uv run just docs` to build the HTML docs.
+```
 
 ## Embed terminal recordings
 

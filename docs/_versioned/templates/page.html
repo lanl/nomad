@@ -3,7 +3,9 @@
 {% block announcement %}
   {% if nomad_versions.current != nomad_versions.latest %}
     <span class="nomad-version-notice">
-      {% if nomad_versions.current == "main" %}
+      {% if nomad_versions.current == "local" %}
+        You are viewing your local checkout of <strong>{{ nomad_versions.checkout }}</strong>.
+      {% elif nomad_versions.current == "main" %}
         You are viewing documentation for <strong>main</strong>, the development branch.
       {% else %}
         You are viewing documentation for <strong>{{ nomad_versions.current }}</strong>, an older release.
@@ -22,6 +24,9 @@
       <ul>
         <li><a href="{{ pathto('../latest/index.html', 1) }}">Latest ({{ nomad_versions.latest }})</a></li>
         <li><a href="{{ pathto('../main/index.html', 1) }}">main (development)</a></li>
+        {% if nomad_versions.checkout %}
+          <li><a href="{{ pathto('../local/index.html', 1) }}">Local checkout ({{ nomad_versions.checkout|e }})</a></li>
+        {% endif %}
         {% for release in nomad_versions.releases %}
           <li><a href="{{ pathto('../' ~ release ~ '/index.html', 1) }}"{% if release == nomad_versions.current %} aria-current="page"{% endif %}>{{ release }}</a></li>
         {% endfor %}

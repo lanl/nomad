@@ -1,4 +1,5 @@
 import importlib
+import json
 import os
 import sys
 from importlib import metadata as importlib_metadata
@@ -288,3 +289,9 @@ def setup(app):
     # Treat `jsonc` fences as JSON5 so comments are highlighted without warnings.
     lexers["jsonc"] = get_lexer_by_name("json5")
     app.connect("build-finished", _check_generated_docs_for_secrets)
+
+
+if preview_data := os.environ.get("NOMAD_DOCS_PREVIEW"):
+    from nomad_versioning import configure
+
+    configure(globals(), json.loads(preview_data))
