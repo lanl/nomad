@@ -102,9 +102,10 @@ def prepare_checkout(path: Path, root: Path) -> None:
     """Apply shared presentation to the temporary checkout, including old tags."""
     docs = path / "docs"
     shutil.copy2(ROOT / "docs" / "nomad_versioning.py", docs / "nomad_versioning.py")
-    shutil.copytree(
-        ROOT / "docs" / "_versioned", docs / "_versioned", dirs_exist_ok=True
-    )
+    shared = docs / "_versioned"
+    if shared.is_dir():
+        shutil.rmtree(shared)
+    shutil.copytree(ROOT / "docs" / "_versioned", shared)
     with (docs / "conf.py").open("a", encoding="utf-8") as config:
         config.write(
             "\n# Shared presentation supplied by docs/poly.py.\n"
@@ -161,6 +162,18 @@ class DocumentationDriver(DefaultDriver):
             1
         ]
 
+    def write_version_pages(self):
+        pages = {}
+        for ref in self.builds:
+            directory = self.output_dir / ref.name
+            pages[ref.name] = sorted(
+                path.relative_to(directory).as_posix()
+                for path in directory.rglob("*.html")
+            )
+        (self.output_dir / "version-pages.js").write_text(
+            f"window.nomadVersionPages = {json.dumps(pages)};\n", encoding="utf-8"
+        )
+
     async def build_root(self):
         latest = max(
             (ref.name for ref in self.builds if ref.type_ == GitRefType.TAG),
@@ -170,6 +183,7 @@ class DocumentationDriver(DefaultDriver):
             if not (self.output_dir / ref.name / "index.html").is_file():
                 raise RuntimeError(f"Missing built index for {ref.name}")
         await super().build_root()
+        self.write_version_pages()
         link = self.output_dir / "latest"
         link.unlink(missing_ok=True)
         link.symlink_to(latest, target_is_directory=True)
@@ -196,7 +210,7 @@ class LocalDriver(DocumentationDriver):
 
     def build_working_tree(self, *, check):
         data = version_data(self, self.checkout, None)
-        subprocess.run(
+        result = subprocess.run(
             [
                 sys.executable,
                 "-m",
@@ -211,6 +225,8 @@ class LocalDriver(DocumentationDriver):
             env={**os.environ, "NOMAD_DOCS_PREVIEW": json.dumps(data)},
             check=check,
         )
+        if result.returncode == 0 and self.checkout in self.builds:
+            self.write_version_pages()
 
     async def build_revision(self, rev):
         if rev == self.checkout:

@@ -16,22 +16,3 @@
     {{ super() }}
   {% endif %}
 {% endblock %}
-
-{% block left_sidebar %}
-  <nav class="nomad-doc-versions" aria-label="Documentation versions">
-    <details>
-      <summary>Version: {{ nomad_versions.current }}</summary>
-      <ul>
-        <li><a href="{{ pathto('../latest/index.html', 1) }}">Latest ({{ nomad_versions.latest }})</a></li>
-        <li><a href="{{ pathto('../main/index.html', 1) }}">main (development)</a></li>
-        {% if nomad_versions.checkout %}
-          <li><a href="{{ pathto('../local/index.html', 1) }}">Local checkout ({{ nomad_versions.checkout|e }})</a></li>
-        {% endif %}
-        {% for release in nomad_versions.releases %}
-          <li><a href="{{ pathto('../' ~ release ~ '/index.html', 1) }}"{% if release == nomad_versions.current %} aria-current="page"{% endif %}>{{ release }}</a></li>
-        {% endfor %}
-      </ul>
-    </details>
-  </nav>
-  {{ super() }}
-{% endblock %}

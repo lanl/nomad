@@ -156,7 +156,16 @@ def test_root_redirect_and_relative_symlink_update(tmp_path):
     for ref in [*driver.builds, revision("v1.10.0")]:
         (tmp_path / ref.name).mkdir()
         (tmp_path / ref.name / "index.html").write_text(ref.name)
+    (tmp_path / "main" / "guides").mkdir()
+    (tmp_path / "main" / "guides" / "new.html").touch()
     asyncio.run(driver.build_root())
+    manifest = (tmp_path / "version-pages.js").read_text()
+    assert json.loads(
+        manifest.removeprefix("window.nomadVersionPages = ").strip(";\n")
+    ) == {
+        "main": ["guides/new.html", "index.html"],
+        "v1.9.0": ["index.html"],
+    }
     assert (tmp_path / "latest").is_symlink()
     assert (tmp_path / "latest").readlink() == Path("v1.9.0")
 
