@@ -29,13 +29,13 @@ class PageCards(SphinxDirective):
                     metadata = json.load(stream)["metadata"]
                 else:
                     metadata = read_topmatter(stream) or {}
-            card = metadata.get("card", {})
-            for key in ("title", "image", "alt", "subtitle"):
-                if not isinstance(card, dict) or not isinstance(card.get(key), str):
+            card = metadata.get("card")
+            if not isinstance(card, dict):
+                raise self.error(f"{target} requires card metadata")
+            card.setdefault("description", "")
+            for key in ("title", "image", "alt", "subtitle", "description"):
+                if not isinstance(card.get(key), str):
                     raise self.error(f"{target} requires a string in card.{key}")
-            description = card.get("description", "")
-            if not isinstance(description, str):
-                raise self.error(f"{target} requires a string in card.description")
             cards.append(
                 f""":::{{grid-item-card}}
 :class-card: nomad-start-card
@@ -49,7 +49,7 @@ class PageCards(SphinxDirective):
 +++
 **{card["subtitle"]}**
 
-{description}
+{card["description"]}
 :::"""
             )
 

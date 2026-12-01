@@ -49,7 +49,6 @@ div.cell_output img {
 
 /* Guide cards: page title, illustration, then task description. */
 .nomad-start-grid {
-    --nomad-card-accent: var(--color-brand-primary);
     margin-top: 1.5rem;
 }
 
@@ -59,7 +58,6 @@ div.cell_output img {
 }
 
 .nomad-start-card.sd-card {
-    position: relative;
     overflow: hidden;
     border: 1px solid var(--color-background-border);
     border-radius: 1rem;
@@ -91,7 +89,7 @@ div.cell_output img {
     content: "\2192";
     order: 1;
     flex: none;
-    color: var(--nomad-card-accent);
+    color: var(--color-brand-primary);
     transition: transform 180ms ease;
 }
 
@@ -104,9 +102,6 @@ div.cell_output img {
 }
 
 .nomad-start-card .sd-card-body {
-    display: flex;
-    align-items: center;
-    justify-content: center;
     flex: 0 0 auto;
     padding: 0;
     border-block: 1px solid var(--color-background-border);
@@ -116,8 +111,7 @@ div.cell_output img {
     background-size: auto, 16px 16px;
 }
 
-.nomad-start-card .sd-card-body p {
-    width: 100%;
+.nomad-start-card :is(.sd-card-body, .sd-card-footer) p {
     margin: 0;
 }
 
@@ -138,10 +132,6 @@ div.cell_output img {
     line-height: 1.65;
 }
 
-.nomad-start-card .sd-card-footer p {
-    margin: 0;
-}
-
 .nomad-start-card .sd-card-footer p + p {
     margin-top: 0.5rem;
 }
@@ -160,13 +150,13 @@ div.cell_output img {
 }
 
 .nomad-start-card:focus-within {
-    outline: 2px solid var(--nomad-card-accent);
+    outline: 2px solid var(--color-brand-primary);
     outline-offset: 3px;
 }
 
 @media (hover: hover) {
     .nomad-start-card:hover {
-        border-color: var(--nomad-card-accent);
+        border-color: var(--color-brand-primary);
         box-shadow: 0 10px 24px rgb(10 35 60 / 10%);
         transform: translateY(-3px);
     }

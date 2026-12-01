@@ -32,54 +32,44 @@ def release_key(name: str) -> tuple[int, ...]:
     return tuple(map(int, match.groups()))
 
 
+def git(root, *args):
+    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+
 class DocumentationGit(Git):
     async def retrieve(self, root):
-        remotes = subprocess.check_output(
-            ["git", "remote"], cwd=root, text=True
-        ).splitlines()
+        remotes = git(root, "remote").splitlines()
         remote = "origin" if "origin" in remotes else next(iter(remotes), None)
+        tag_prefix = "refs/tags"
         if remote:
-            # Keep the release snapshots authoritative without overwriting local tags.
+            # Fetch authoritative releases without overwriting local tags.
             tag_prefix = "refs/nomad_docs/tags"
-            subprocess.run(
-                [
-                    "git",
-                    "fetch",
-                    "--no-tags",
-                    "--prune",
-                    "--no-prune-tags",
-                    remote,
-                    f"+refs/tags/*:{tag_prefix}/*",
-                    f"+refs/heads/main:refs/remotes/{remote}/main",
-                ],
-                cwd=root,
-                check=True,
+            git(
+                root,
+                "fetch",
+                "--no-tags",
+                "--prune",
+                "--no-prune-tags",
+                remote,
+                f"+refs/tags/*:{tag_prefix}/*",
+                f"+refs/heads/main:refs/remotes/{remote}/main",
             )
 
-            tags = subprocess.check_output(
-                [
-                    "git",
-                    "for-each-ref",
-                    "--format=%(refname)%09%(objectname)%09%(creatordate:iso-strict)",
-                    tag_prefix,
-                ],
-                cwd=root,
-                text=True,
-            )
-            releases = []
-            for line in tags.splitlines():
-                ref, obj, date = line.split("\t")
-                name = ref.removeprefix(f"{tag_prefix}/")
-                if re.fullmatch(RELEASE_PATTERN, name):
-                    releases.append(
-                        GitRef(
-                            name, obj, ref, GitRefType.TAG, datetime.fromisoformat(date)
-                        )
-                    )
-        else:
-            releases = await Git("(?!)", RELEASE_PATTERN).retrieve(root)
+        tags = git(
+            root,
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(creatordate:iso-strict)",
+            tag_prefix,
+        )
+        releases = []
+        for line in tags.splitlines():
+            ref, obj, date = line.split("\t")
+            name = ref.removeprefix(f"{tag_prefix}/")
+            if re.fullmatch(RELEASE_PATTERN, name):
+                releases.append(
+                    GitRef(name, obj, ref, GitRefType.TAG, datetime.fromisoformat(date))
+                )
 
-        # Prefer the fetched main, including in a detached CI checkout.
         branches = await Git("main", "(?!)", remote=remote or "origin").retrieve(root)
         if not branches:
             branches = await Git("main", "(?!)").retrieve(root)
@@ -114,30 +104,43 @@ def prepare_checkout(path: Path, root: Path) -> None:
         )
 
     # Only hydrate recordings, not the large HDF5 notebook datasets.
+    pointer = b"version https://git-lfs.github.com/spec/v1\n"
     for recording in docs.rglob("*.cast"):
         contents = recording.read_bytes()
-        if contents.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
-            result = subprocess.run(
+        if contents.startswith(pointer):
+            contents = subprocess.check_output(
                 ["git", "lfs", "smudge"],
                 input=contents,
-                stdout=subprocess.PIPE,
-                check=True,
                 cwd=root,
                 env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "0"},
             )
-            if result.stdout.startswith(
-                b"version https://git-lfs.github.com/spec/v1\n"
-            ):
+            if contents.startswith(pointer):
                 raise RuntimeError(f"Could not download recording: {recording}")
-            recording.write_bytes(result.stdout)
+            recording.write_bytes(contents)
+
+
+def sphinx_command(python, source, output):
+    return [python, "-m", "sphinx", "-W", "--keep-going", "-b", "html", source, output]
+
+
+def snapshot_builder():
+    source = Placeholder.SOURCE_DIR
+    sphinx = sphinx_command("python", source, Placeholder.OUTPUT_DIR)
+    uv = ["uv", "run", "--frozen", "--no-dev", "--group", "docs"]
+    return CommandBuilder("docs", [*uv, "--project", source, *sphinx])
+
+
+def release_names(refs):
+    tags = (ref.name for ref in refs if ref.type_ == GitRefType.TAG)
+    return sorted(tags, key=release_key, reverse=True)
 
 
 def version_data(driver, ref, environment):
-    releases = [rev.name for rev in driver.targets if rev.type_ == GitRefType.TAG]
+    releases = release_names(driver.targets)
     data = {
         "current": ref.name,
-        "latest": max(releases, key=release_key),
-        "releases": sorted(releases, key=release_key, reverse=True),
+        "latest": releases[0],
+        "releases": releases,
     }
     checkout = getattr(driver, "checkout", None)
     if checkout is not None:
@@ -152,6 +155,16 @@ def version_data(driver, ref, environment):
 
 
 class DocumentationDriver(DefaultDriver):
+    def __init__(self, root, output, *, builder=None):
+        super().__init__(
+            root,
+            output,
+            vcs=DocumentationGit("main", RELEASE_PATTERN),
+            env=Environment,
+            builder=builder or snapshot_builder(),
+            data_factory=version_data,
+        )
+
     async def init_environment(self, path, rev):
         prepare_checkout(path, self.root)
         return await super().init_environment(path, rev)
@@ -175,10 +188,7 @@ class DocumentationDriver(DefaultDriver):
         )
 
     async def build_root(self):
-        latest = max(
-            (ref.name for ref in self.builds if ref.type_ == GitRefType.TAG),
-            key=release_key,
-        )
+        latest = release_names(self.builds)[0]
         for ref in self.builds:
             if not (self.output_dir / ref.name / "index.html").is_file():
                 raise RuntimeError(f"Missing built index for {ref.name}")
@@ -195,14 +205,8 @@ class LocalDriver(DocumentationDriver):
 
     async def init(self):
         await super().init()
-        commit, date = subprocess.check_output(
-            ["git", "log", "-1", "--format=%H%n%cI"], cwd=self.root, text=True
-        ).splitlines()
-        ref = subprocess.check_output(
-            ["git", "rev-parse", "--symbolic-full-name", "HEAD"],
-            cwd=self.root,
-            text=True,
-        ).strip()
+        commit, date = git(self.root, "log", "-1", "--format=%H%n%cI").splitlines()
+        ref = git(self.root, "rev-parse", "--symbolic-full-name", "HEAD")
         self.checkout = GitRef(
             "local", commit, ref, GitRefType.BRANCH, datetime.fromisoformat(date)
         )
@@ -210,18 +214,9 @@ class LocalDriver(DocumentationDriver):
 
     def build_working_tree(self, *, check):
         data = version_data(self, self.checkout, None)
+        output = self.output_dir / self.checkout.name
         result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "sphinx",
-                "-b",
-                "html",
-                "-W",
-                "--keep-going",
-                self.root / "docs",
-                self.output_dir / self.checkout.name,
-            ],
+            sphinx_command(sys.executable, self.root / "docs", output),
             env={**os.environ, "NOMAD_DOCS_PREVIEW": json.dumps(data)},
             check=check,
         )
@@ -261,33 +256,7 @@ def main():
     driver_class = (
         LocalDriver if LIVE_PORT or not os.environ.get("CI") else DocumentationDriver
     )
-    driver = driver_class(
-        ROOT,
-        Path(OUTPUT_DIR).resolve(),
-        vcs=DocumentationGit("main", RELEASE_PATTERN),
-        env=Environment,
-        builder=CommandBuilder(
-            "docs",
-            [
-                "uv",
-                "run",
-                "--project",
-                Placeholder.SOURCE_DIR,
-                "--frozen",
-                "--no-dev",
-                "--group",
-                "docs",
-                "sphinx-build",
-                "-W",
-                "--keep-going",
-                "-b",
-                "html",
-                Placeholder.SOURCE_DIR,
-                Placeholder.OUTPUT_DIR,
-            ],
-        ),
-        data_factory=version_data,
-    )
+    driver = driver_class(ROOT, Path(OUTPUT_DIR).resolve())
     driver.run(sequential=SEQUENTIAL)
     if LIVE_PORT:
         driver.serve(int(LIVE_PORT))

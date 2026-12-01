@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,27 +13,23 @@ import pytest
 
 pytest.importorskip("sphinx_polyversion")
 
-from sphinx_polyversion.environment import Environment
 from sphinx_polyversion.git import GitRef, GitRefType
 from sphinx_polyversion.sphinx import CommandBuilder
 from sphinx_polyversion.utils import import_file
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 poly = import_file(DOCS / "poly.py")
+git = poly.git
 configure = import_file(DOCS / "nomad_versioning.py").configure
-RELEASE_PATTERN = poly.RELEASE_PATTERN
-DocumentationDriver = poly.DocumentationDriver
-DocumentationGit = poly.DocumentationGit
-release_key = poly.release_key
-version_data = poly.version_data
 
 
 def revision(name, kind=GitRefType.TAG):
     return GitRef(name, "", "", kind, datetime(2026, 1, 1, tzinfo=UTC))
 
 
-def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+@pytest.fixture
+def vcs():
+    return poly.DocumentationGit("main", poly.RELEASE_PATTERN)
 
 
 @pytest.fixture
@@ -47,11 +42,8 @@ def repository(tmp_path):
         (tmp_path / file).touch()
     git(tmp_path, "add", ".")
     git(tmp_path, "commit", "-m", "Initial release")
-    git(tmp_path, "tag", "v1.9.0")
-    git(tmp_path, "tag", "v1.10.0")
-    git(tmp_path, "tag", "v2.0.0rc1")
-    git(tmp_path, "tag", "v2.0.0-beta.1")
-    git(tmp_path, "tag", "unreleased")
+    for tag in ("v1.9.0", "v1.10.0", "v2.0.0rc1", "v2.0.0-beta.1", "unreleased"):
+        git(tmp_path, "tag", tag)
     old_main = git(tmp_path, "rev-parse", "HEAD")
     git(tmp_path, "commit", "--allow-empty", "-m", "Remote main")
     git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -59,15 +51,16 @@ def repository(tmp_path):
     return tmp_path
 
 
-def test_selects_stable_tags_and_remote_main(repository):
-    vcs = DocumentationGit("main", RELEASE_PATTERN)
+def test_selects_stable_tags_and_remote_main(repository, vcs):
     refs = asyncio.run(vcs.retrieve(repository))
     assert [ref.name for ref in refs] == ["v1.9.0", "v1.10.0", "main"]
     assert refs[-1].obj == git(repository, "rev-parse", "origin/main")
     assert refs[-1].obj != git(repository, "rev-parse", "main")
 
 
-def test_fetches_remote_tags_without_replacing_local_tags(repository, tmp_path_factory):
+def test_fetches_remote_tags_without_replacing_local_tags(
+    repository, tmp_path_factory, vcs
+):
     remote = tmp_path_factory.mktemp("remote")
     git(remote, "init", "--bare", "-b", "main")
     git(repository, "remote", "add", "origin", str(remote))
@@ -84,7 +77,7 @@ def test_fetches_remote_tags_without_replacing_local_tags(repository, tmp_path_f
         "+HEAD:refs/tags/v1.9.0",
     )
 
-    refs = asyncio.run(DocumentationGit("main", RELEASE_PATTERN).retrieve(repository))
+    refs = asyncio.run(vcs.retrieve(repository))
     assert {ref.name: ref.obj for ref in refs} == {
         "v1.9.0": release,
         "v1.10.0": local_tag,
@@ -99,14 +92,7 @@ def test_local_checkout_has_its_own_version(repository, detached):
     git(repository, "checkout", "-b", "feature/docs")
     if detached:
         git(repository, "checkout", "--detach")
-    driver = poly.LocalDriver(
-        repository,
-        repository / "site",
-        vcs=DocumentationGit("main", RELEASE_PATTERN),
-        env=Environment,
-        builder=CommandBuilder(".", []),
-        data_factory=version_data,
-    )
+    driver = poly.LocalDriver(repository, repository / "site")
     asyncio.run(driver.init())
     assert [ref.name for ref in driver.targets] == [
         "v1.9.0",
@@ -116,16 +102,16 @@ def test_local_checkout_has_its_own_version(repository, detached):
     ]
     head = git(repository, "rev-parse", "HEAD")
     for ref in driver.targets:
-        data = version_data(driver, ref, None)
+        data = poly.version_data(driver, ref, None)
         assert data["checkout"] == (head[:12] if detached else "feature/docs")
         assert data["latest"] == "v1.10.0"
-    assert version_data(driver, driver.checkout, None)["source_ref"] == head
+    assert poly.version_data(driver, driver.checkout, None)["source_ref"] == head
 
 
-def test_missing_main_or_releases_fails(repository):
+def test_missing_main_or_releases_fails(repository, vcs):
     git(repository, "tag", "-d", "v1.9.0", "v1.10.0")
     with pytest.raises(RuntimeError, match="at least one stable release tag"):
-        asyncio.run(DocumentationGit("main", RELEASE_PATTERN).retrieve(repository))
+        asyncio.run(vcs.retrieve(repository))
 
 
 def test_latest_uses_numeric_release_order():
@@ -134,24 +120,18 @@ def test_latest_uses_numeric_release_order():
         revision("v1.9.0"),
         revision("main", GitRefType.BRANCH),
     ]
-    data = version_data(SimpleNamespace(targets=refs), refs[-1], None)
+    data = poly.version_data(SimpleNamespace(targets=refs), refs[-1], None)
     assert data == {
         "current": "main",
         "latest": "v1.10.0",
         "releases": ["v1.10.0", "v1.9.0"],
     }
     with pytest.raises(ValueError):
-        release_key("v2.0.0rc1")
+        poly.release_key("v2.0.0rc1")
 
 
 def test_root_redirect_and_relative_symlink_update(tmp_path):
-    driver = DocumentationDriver(
-        tmp_path,
-        tmp_path,
-        vcs=DocumentationGit("main", RELEASE_PATTERN),
-        env=Environment,
-        builder=CommandBuilder(".", []),
-    )
+    driver = poly.DocumentationDriver(tmp_path, tmp_path)
     driver.builds = [revision("v1.9.0"), revision("main", GitRefType.BRANCH)]
     for ref in [*driver.builds, revision("v1.10.0")]:
         (tmp_path / ref.name).mkdir()
@@ -179,13 +159,9 @@ def test_root_redirect_and_relative_symlink_update(tmp_path):
 
 def test_failed_revision_prevents_publication(repository, tmp_path):
     output = tmp_path / "site"
-    driver = DocumentationDriver(
-        repository,
-        output,
-        vcs=DocumentationGit("main", RELEASE_PATTERN),
-        env=Environment,
-        builder=CommandBuilder(".", [sys.executable, "-c", "raise SystemExit(1)"]),
-        data_factory=version_data,
+    command = [sys.executable, "-c", "raise SystemExit(1)"]
+    driver = poly.DocumentationDriver(
+        repository, output, builder=CommandBuilder(".", command)
     )
     with pytest.raises(RuntimeError, match="Documentation build failed for v1.9.0"):
         driver.run(sequential=True)
