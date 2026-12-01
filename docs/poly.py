@@ -10,6 +10,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from string import Template
 
 from sphinx_polyversion.api import apply_overrides
 from sphinx_polyversion.driver import DefaultDriver
@@ -92,6 +93,8 @@ def prepare_checkout(path: Path, root: Path) -> None:
     """Apply shared presentation to the temporary checkout, including old tags."""
     docs = path / "docs"
     shutil.copy2(ROOT / "docs" / "nomad_versioning.py", docs / "nomad_versioning.py")
+    if (docs / "agent_skills_docs.py").is_file():
+        shutil.copy2(ROOT / "docs" / "agent_skills_docs.py", docs)
     shared = docs / "_versioned"
     if shared.is_dir():
         shutil.rmtree(shared)
@@ -155,18 +158,25 @@ def version_data(driver, ref, environment):
     }
     checkout = getattr(driver, "checkout", None)
     if checkout is not None:
+        data["checkout_version"] = checkout.name
         data["checkout"] = (
             checkout.ref.removeprefix("refs/heads/")
             if checkout.ref != "HEAD"
             else checkout.obj[:12]
         )
+        if checkout.name.startswith("pr-"):
+            data["checkout"] = f"PR #{checkout.name.removeprefix('pr-')}"
         if ref == checkout:
             data["source_ref"] = checkout.obj
     return data
 
 
 class DocumentationDriver(DefaultDriver):
-    def __init__(self, root, output, *, builder=None):
+    checkout_name = None
+
+    def __init__(self, root, output, *, builder=None, pull_request=None):
+        if pull_request:
+            self.checkout_name = f"pr-{int(pull_request)}"
         super().__init__(
             root,
             output,
@@ -175,6 +185,21 @@ class DocumentationDriver(DefaultDriver):
             builder=builder or snapshot_builder(),
             data_factory=version_data,
         )
+
+    async def init(self):
+        await super().init()
+        if not self.checkout_name:
+            return
+        commit, date = git(self.root, "log", "-1", "--format=%H%n%cI").splitlines()
+        ref = git(self.root, "rev-parse", "--symbolic-full-name", "HEAD")
+        self.checkout = GitRef(
+            self.checkout_name,
+            commit,
+            ref,
+            GitRefType.BRANCH,
+            datetime.fromisoformat(date),
+        )
+        self.targets = (*self.targets, self.checkout)
 
     async def init_environment(self, path, rev):
         prepare_checkout(path, self.root)
@@ -210,20 +235,21 @@ class DocumentationDriver(DefaultDriver):
         link = self.output_dir / "latest"
         link.unlink(missing_ok=True)
         link.symlink_to(latest, target_is_directory=True)
-        shutil.copy2(ROOT / "docs" / "_versioned" / "index.html", self.output_dir)
+        target = (
+            "latest" if self.checkout_name in (None, "local") else self.checkout_name
+        )
+        self.write_redirect(target)
+
+    def write_redirect(self, target):
+        template = ROOT / "docs" / "_versioned" / "index.html"
+        html = Template(template.read_text(encoding="utf-8")).substitute(target=target)
+        (self.output_dir / "index.html").write_text(html, encoding="utf-8")
 
 
 class LocalDriver(DocumentationDriver):
     """Add the current working tree alongside the published revisions."""
 
-    async def init(self):
-        await super().init()
-        commit, date = git(self.root, "log", "-1", "--format=%H%n%cI").splitlines()
-        ref = git(self.root, "rev-parse", "--symbolic-full-name", "HEAD")
-        self.checkout = GitRef(
-            "local", commit, ref, GitRefType.BRANCH, datetime.fromisoformat(date)
-        )
-        self.targets = (*self.targets, self.checkout)
+    checkout_name = "local"
 
     def build_working_tree(self, *, check):
         data = version_data(self, self.checkout, None)
@@ -246,12 +272,7 @@ class LocalDriver(DocumentationDriver):
     def serve(self, port):
         from livereload import Server
 
-        # Open the editable version when arriving at the preview root.
-        (self.output_dir / "index.html").write_text(
-            '<meta http-equiv="refresh" content="0; url=local/">'
-            '<a href="local/">Local checkout</a>\n',
-            encoding="utf-8",
-        )
+        self.write_redirect("local")
         server = Server()
         server.watcher.ignore_dirs("_build", "__pycache__", ".venv")
         server.watch(
@@ -269,7 +290,9 @@ def main():
     driver_class = (
         LocalDriver if LIVE_PORT or not os.environ.get("CI") else DocumentationDriver
     )
-    driver = driver_class(ROOT, Path(OUTPUT_DIR).resolve())
+    driver = driver_class(
+        ROOT, Path(OUTPUT_DIR).resolve(), pull_request=os.environ.get("NOMAD_DOCS_PR")
+    )
     driver.run(sequential=SEQUENTIAL)
     if LIVE_PORT:
         driver.serve(int(LIVE_PORT))

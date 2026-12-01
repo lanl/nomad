@@ -288,6 +288,7 @@ agent_skills_docs.write_generated_agent_skills_docs(
     project_root=PROJECT_ROOT,
     docs_root=DOCS_ROOT,
     source_repository=source_repository,
+    source_branch=source_branch,
 )
 
 

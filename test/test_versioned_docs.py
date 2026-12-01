@@ -109,6 +109,59 @@ def test_local_checkout_has_its_own_version(repository, detached):
     assert poly.version_data(driver, driver.checkout, None)["source_ref"] == head
 
 
+def test_pull_request_preview_is_separate_from_published_versions(repository):
+    git(repository, "checkout", "-b", "feature/docs")
+    git(repository, "commit", "--allow-empty", "-m", "Proposed docs")
+    head = git(repository, "rev-parse", "HEAD")
+    driver = poly.DocumentationDriver(repository, repository / "site")
+    asyncio.run(driver.init())
+    assert "pr-42" not in [ref.name for ref in driver.targets]
+    driver = poly.DocumentationDriver(repository, repository / "site", pull_request=42)
+    asyncio.run(driver.init())
+    assert driver.checkout.obj == head
+    assert driver.checkout in driver.targets
+    for ref in driver.targets:
+        data = poly.version_data(driver, ref, None)
+        assert data["checkout_version"] == "pr-42"
+        assert data["checkout"] == "PR #42"
+        assert data["latest"] == "v1.10.0"
+    assert poly.version_data(driver, driver.checkout, None)["source_ref"] == head
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "expected"),
+    [
+        ({}, "checkout-sha"),
+        ({"current": "v1.9.0"}, "v1.9.0"),
+        ({"current": "pr-42", "source_ref": "pr-head"}, "pr-head"),
+    ],
+)
+def test_generated_skill_prompt_uses_page_ref(
+    tmp_path, monkeypatch, snapshot, expected
+):
+    skill = tmp_path / "skills" / "example"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Example\n")
+    docs = tmp_path / "docs"
+    (docs / "deployments").mkdir(parents=True)
+    monkeypatch.delenv("NOMAD_DOCS_PREVIEW", raising=False)
+    monkeypatch.delenv("POLYVERSION_DATA", raising=False)
+    if snapshot:
+        monkeypatch.setenv("POLYVERSION_DATA", json.dumps(snapshot))
+    generator = import_file(DOCS / "agent_skills_docs.py")
+    generator.write_generated_agent_skills_docs(
+        project_root=tmp_path,
+        docs_root=docs,
+        source_repository="https://example.org/nomad",
+        source_branch="checkout-sha",
+    )
+    page = (docs / "deployments" / "agent-skills.md").read_text()
+    assert (
+        f"Download the skill from https://example.org/nomad/tree/{expected}/skills/example"
+        in page
+    )
+
+
 def test_missing_main_or_releases_fails(repository, vcs):
     git(repository, "tag", "-d", "v1.9.0", "v1.10.0")
     with pytest.raises(RuntimeError, match="at least one stable release tag"):

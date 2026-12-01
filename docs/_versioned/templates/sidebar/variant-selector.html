@@ -11,7 +11,13 @@
   <details>
     <summary>
       <span>Version</span>
-      <strong>{% if nomad_versions.current == 'local' %}{{ nomad_versions.checkout|e }} (local){% else %}{{ nomad_versions.current }}{% endif %}</strong>
+      <strong>
+        {%- if nomad_versions.current == nomad_versions.checkout_version -%}
+          {{ nomad_versions.checkout|e }}{% if nomad_versions.current == 'local' %} (local){% endif %}
+        {%- else -%}
+          {{ nomad_versions.current }}
+        {%- endif -%}
+      </strong>
       <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#svg-arrow-right"></use></svg>
     </summary>
     <ul>
@@ -20,7 +26,8 @@
       {% endfor %}
       {{ version_link('main', 'main', 'Development') }}
       {% if nomad_versions.checkout %}
-        {{ version_link('local', nomad_versions.checkout, 'Local checkout') }}
+        {{ version_link(nomad_versions.checkout_version, nomad_versions.checkout,
+                        'Local checkout' if nomad_versions.checkout_version == 'local' else 'Pull request') }}
       {% endif %}
     </ul>
   </details>
