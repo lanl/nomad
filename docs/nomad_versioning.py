@@ -29,10 +29,6 @@ def configure(namespace: dict, data: dict | None = None) -> None:
     if current != data["latest"]:
         options["announcement"] = "Documentation version notice"
 
-    # Repository links in the content should also refer to this revision.
-    for name, (url, caption) in namespace.get("extlinks", {}).items():
-        if url.startswith(f"{repository}/blob/main/"):
-            namespace["extlinks"][name] = (
-                url.replace("/blob/main/", f"/blob/{source_ref}/", 1),
-                caption,
-            )
+    extlinks = namespace.setdefault("extlinks", {})
+    _, caption = extlinks.get("repo_file", (None, "%s"))
+    extlinks["repo_file"] = (f"{repository}/blob/{source_ref}/%s", caption)

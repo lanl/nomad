@@ -195,7 +195,7 @@ def test_version_presentation_and_source_links(monkeypatch, current):
     namespace = {
         "source_repository": repository,
         "html_theme_options": {"sidebar_hide_name": True},
-        "extlinks": {"repo_file": (f"{repository}/blob/main/%s", "%s")},
+        "extlinks": {"repo_file": (f"{repository}/blob/v1.10.0/%s", "%s")},
     }
     configure(namespace)
     options = namespace["html_theme_options"]

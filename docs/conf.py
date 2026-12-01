@@ -135,13 +135,11 @@ nitpick_ignore_regex = [
 ]
 
 # External link aliases used throughout docs pages.
-repo_blob_base = f"{source_repository}/blob/{source_branch}/"
-
 extlinks = {
     "mcp": ("https://modelcontextprotocol.io/%s", "MCP %s"),
     "uv": ("https://docs.astral.sh/uv/%s", "uv %s"),
     "ursa": ("https://github.com/lanl/ursa/blob/main/%s", "ursa/%s"),
-    "repo_file": (f"{repo_blob_base}%s", "%s"),
+    "repo_file": (f"{source_repository}/blob/{release}/%s", "%s"),
 }
 
 # -- Options for HTML output -------------------------------------------------
