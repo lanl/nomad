@@ -5,6 +5,7 @@
 
 getting-started
 model-builder
+testing
 developer
 nomad_inference
 ```

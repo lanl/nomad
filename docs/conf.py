@@ -116,6 +116,10 @@ intersphinx_mapping = {
         "https://pydantic.dev/docs/validation/latest/",
         None,
     ),
+    "pytest": (
+        "https://docs.pytest.org/en/stable/",
+        None,
+    ),
     "torch": (
         "https://docs.pytorch.org/docs/stable/",
         None,

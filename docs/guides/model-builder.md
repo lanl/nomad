@@ -463,6 +463,53 @@ git push
 
 ## Validate
 
+Test the adapter locally, then verify that the running server exposes it through
+MCP.
+
+### Test Your Adapter
+
+Use {py:class}`nomad.testing.TorchModuleToolTests` to test your adapter. Install
+[pytest](https://docs.pytest.org):
+
+```bash
+uv add --group test pytest
+```
+
+Create `test/test_model_tool.py` with your adapter, model directory, and example
+inputs:
+
+```python
+from pathlib import Path
+
+import pytest
+
+from my_pkg.mcp import MyModelInput, MyModelTool
+from nomad.testing import TorchModuleToolTests
+
+
+class TestMyModelTool(TorchModuleToolTests):
+    tool_class = MyModelTool
+
+    @pytest.fixture
+    def model_directory(self) -> Path:
+        return Path(__file__).parent / "models" / "my-model-v1"
+
+    @pytest.fixture
+    def inputs(self) -> list[MyModelInput]:
+        return [MyModelInput(molecule="C"), MyModelInput(molecule="CC")]
+```
+
+Run the suite:
+
+```bash
+uv run --group test pytest test/test_model_tool.py
+```
+
+See {doc}`Testing Adapters <testing>` for custom tests, mocking, reference
+predictions, multiple checkpoints, and saved plots and HDF5 files.
+
+### Start the Server
+
 Start the nomad MCP server by running:
 
 ```bash
@@ -652,6 +699,9 @@ update these files together:
   only for code that runs in the server's own environment, such as `tools`
   callables. Add the package to `dependencies`, with a matching
   `[tool.uv.sources]` entry if it comes from Git or a local checkout.
+- {repo_file}`container/demo/test/test_module_tools.py <container/demo/test/test_module_tools.py>`:
+  add a `TorchModuleToolTests` subclass with representative inputs and optional
+  reference outputs. Run it with `uv run --directory container/demo --group test pytest`.
 - {repo_file}`container/model-card.md <container/model-card.md>`:
   use this template when you are shipping a local model directory that needs a
   model card in the exported bundle.
