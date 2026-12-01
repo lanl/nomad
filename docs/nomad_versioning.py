@@ -9,6 +9,7 @@ import os
 def configure(namespace: dict, data: dict | None = None) -> None:
     if data is None:
         data = json.loads(os.environ["POLYVERSION_DATA"])
+    namespace.setdefault("extensions", []).append("nomad_versioning")
     current = data["current"]
     namespace.setdefault("html_context", {})["nomad_versions"] = data
     namespace["release"] = current
@@ -32,3 +33,21 @@ def configure(namespace: dict, data: dict | None = None) -> None:
     extlinks = namespace.setdefault("extlinks", {})
     _, caption = extlinks.get("repo_file", (None, "%s"))
     extlinks["repo_file"] = (f"{repository}/blob/{source_ref}/%s", caption)
+
+
+def setup(app):
+    # Versioned builds render every page (-a), including search and domain indices.
+    pages = set()
+
+    def record_page(app, pagename, templatename, context, doctree):
+        pages.add(f"{pagename}.html")
+
+    def write_pages(app, error):
+        if error is None and app.builder.name == "html":
+            (app.outdir / "pages.json").write_text(
+                json.dumps(sorted(pages)), encoding="utf-8"
+            )
+
+    app.connect("html-page-context", record_page)
+    app.connect("build-finished", write_pages)
+    return {"parallel_read_safe": True, "parallel_write_safe": False}

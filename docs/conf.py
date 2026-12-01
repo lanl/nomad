@@ -1,6 +1,7 @@
 import importlib
 import json
 import os
+import subprocess
 import sys
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -34,10 +35,18 @@ def _resolve_source_repository() -> str:
 
 
 source_repository = _resolve_source_repository().rstrip("/")
-source_branch = "main"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+try:
+    source_branch = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=PROJECT_ROOT,
+        text=True,
+        stderr=subprocess.DEVNULL,
+    ).strip()
+except (FileNotFoundError, subprocess.CalledProcessError):
+    source_branch = "main"
 source_directory = "docs"
 docs_source_prefix = f"{source_branch}/{source_directory}"
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DOCS_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(DOCS_ROOT))
 agent_skills_docs = importlib.import_module("agent_skills_docs")
@@ -139,7 +148,7 @@ extlinks = {
     "mcp": ("https://modelcontextprotocol.io/%s", "MCP %s"),
     "uv": ("https://docs.astral.sh/uv/%s", "uv %s"),
     "ursa": ("https://github.com/lanl/ursa/blob/main/%s", "ursa/%s"),
-    "repo_file": (f"{source_repository}/blob/{release}/%s", "%s"),
+    "repo_file": (f"{source_repository}/blob/{source_branch}/%s", "%s"),
 }
 
 # -- Options for HTML output -------------------------------------------------
@@ -279,7 +288,6 @@ agent_skills_docs.write_generated_agent_skills_docs(
     project_root=PROJECT_ROOT,
     docs_root=DOCS_ROOT,
     source_repository=source_repository,
-    source_branch=source_branch,
 )
 
 

@@ -78,7 +78,6 @@ def write_generated_agent_skills_docs(
     project_root: Path,
     docs_root: Path,
     source_repository: str,
-    source_branch: str,
 ) -> None:
     skills_dir = project_root / "skills"
     output_path = docs_root / "deployments" / "agent-skills.md"
@@ -115,7 +114,7 @@ def write_generated_agent_skills_docs(
         interface = _read_agent_interface(skill_dir)
         display_name = _read_skill_display_name(skill_dir, metadata, interface)
         summary = _read_skill_summary(skill_md, interface)
-        skill_url = f"{source_repository}/tree/{source_branch}/skills/{skill_dir.name}"
+        skill_url = f"{source_repository}/tree/main/skills/{skill_dir.name}"
         skill_repo_path = f"skills/{skill_dir.name}"
 
         lines.extend([f"## {{repo_file}}`{display_name}<{skill_repo_path}>`", ""])

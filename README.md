@@ -36,12 +36,12 @@ nomad --help
 
 | If you want to... | Start here |
 | --- | --- |
-| Connect to a running Nomad server | [Getting started](https://lanl.github.io/nomad/guides/getting-started.html) |
-| Host a new SciFM | [Model builder guide](https://lanl.github.io/nomad/guides/model-builder.html) |
-| Use Nomad for Inference | [Nomad inference notebook](https://lanl.github.io/nomad/guides/nomad_inference.html) |
-| Browse CLI, config, and API docs | [Reference](https://lanl.github.io/nomad/reference/index.html) |
-| Run the demo deployment | [Deployments](https://lanl.github.io/nomad/deployments/index.html) |
-| Work on Nomad itself | [Developer docs](https://lanl.github.io/nomad/guides/developer.html) |
+| Connect to a running Nomad server | [Getting started](https://lanl.github.io/nomad/latest/guides/getting-started.html) |
+| Host a new SciFM | [Model builder guide](https://lanl.github.io/nomad/latest/guides/model-builder.html) |
+| Use Nomad for Inference | [Nomad inference notebook](https://lanl.github.io/nomad/latest/guides/nomad_inference.html) |
+| Browse CLI, config, and API docs | [Reference](https://lanl.github.io/nomad/latest/reference/index.html) |
+| Run the demo deployment | [Deployments](https://lanl.github.io/nomad/latest/deployments/index.html) |
+| Work on Nomad itself | [Developer docs](https://lanl.github.io/nomad/latest/guides/developer.html) |
 
 ## Notice of Copyright Assertion (O5119)
 

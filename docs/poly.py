@@ -120,7 +120,18 @@ def prepare_checkout(path: Path, root: Path) -> None:
 
 
 def sphinx_command(python, source, output):
-    return [python, "-m", "sphinx", "-W", "--keep-going", "-b", "html", source, output]
+    return [
+        python,
+        "-m",
+        "sphinx",
+        "-W",
+        "--keep-going",
+        "-a",
+        "-b",
+        "html",
+        source,
+        output,
+    ]
 
 
 def snapshot_builder():
@@ -176,16 +187,18 @@ class DocumentationDriver(DefaultDriver):
         ]
 
     def write_version_pages(self):
-        pages = {}
-        for ref in self.builds:
-            directory = self.output_dir / ref.name
-            pages[ref.name] = sorted(
-                path.relative_to(directory).as_posix()
-                for path in directory.rglob("*.html")
+        pages = {
+            ref.name: json.loads(
+                (self.output_dir / ref.name / "pages.json").read_text()
             )
-        (self.output_dir / "version-pages.js").write_text(
+            for ref in self.builds
+        }
+        manifest = self.output_dir / "version-pages.js"
+        pending = manifest.with_suffix(".tmp")
+        pending.write_text(
             f"window.nomadVersionPages = {json.dumps(pages)};\n", encoding="utf-8"
         )
+        pending.replace(manifest)
 
     async def build_root(self):
         latest = release_names(self.builds)[0]

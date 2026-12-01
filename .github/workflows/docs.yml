@@ -9,7 +9,7 @@ on:
       - published
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'release' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   UV_FROZEN: "1"
@@ -99,6 +99,9 @@ jobs:
           path: docs/_build/versioned
   deploy:
     name: Publish Docs
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     if: github.ref == 'refs/heads/main' || github.event_name == 'release'
     needs: [build, build-versions]
     runs-on: ubuntu-latest

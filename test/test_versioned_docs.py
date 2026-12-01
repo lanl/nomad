@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -136,8 +137,13 @@ def test_root_redirect_and_relative_symlink_update(tmp_path):
     for ref in [*driver.builds, revision("v1.10.0")]:
         (tmp_path / ref.name).mkdir()
         (tmp_path / ref.name / "index.html").write_text(ref.name)
+        (tmp_path / ref.name / "pages.json").write_text(json.dumps(["index.html"]))
     (tmp_path / "main" / "guides").mkdir()
     (tmp_path / "main" / "guides" / "new.html").touch()
+    (tmp_path / "main" / "pages.json").write_text(
+        json.dumps(["guides/new.html", "index.html"])
+    )
+    (tmp_path / "main" / "guides" / "obsolete.html").touch()
     asyncio.run(driver.build_root())
     manifest = (tmp_path / "version-pages.js").read_text()
     assert json.loads(
@@ -155,6 +161,29 @@ def test_root_redirect_and_relative_symlink_update(tmp_path):
     assert (tmp_path / "latest" / "index.html").read_text() == "v1.10.0"
     assert (tmp_path / "v1.9.0" / "index.html").read_text() == "v1.9.0"
     assert 'content="0; url=latest/"' in (tmp_path / "index.html").read_text()
+
+
+def test_incremental_manifest_after_rename(tmp_path):
+    source = tmp_path / "source"
+    output = tmp_path / "local"
+    source.mkdir()
+    (source / "conf.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(DOCS)!r})\nextensions = ['nomad_versioning']\n"
+    )
+    index = source / "index.rst"
+    index.write_text("Guide\n=====\n\n.. toctree::\n\n   old\n")
+    old = source / "old.rst"
+    old.write_text("Page\n====\n")
+    command = poly.sphinx_command(sys.executable, source, output)
+    subprocess.run(command, check=True)
+    assert "old.html" in json.loads((output / "pages.json").read_text())
+
+    old.rename(source / "new.rst")
+    index.write_text(index.read_text().replace("   old", "   new"))
+    subprocess.run(command, check=True)
+    pages = json.loads((output / "pages.json").read_text())
+    assert "old.html" not in pages
+    assert {"index.html", "new.html", "search.html", "genindex.html"} <= set(pages)
 
 
 def test_failed_revision_prevents_publication(repository, tmp_path):

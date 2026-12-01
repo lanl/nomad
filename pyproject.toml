@@ -37,7 +37,7 @@ otel = [
 [project.urls]
 source = "https://github.com/lanl/nomad"
 homepage = "https://github.com/lanl/nomad"
-documentation = "https://lanl.github.io/nomad"
+documentation = "https://lanl.github.io/nomad/latest/"
 issues = "https://github.com/lanl/nomad/issues"
 
 [build-system]
