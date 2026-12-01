@@ -10,7 +10,7 @@ unified inference interface. Nomad handles loading, scheduling, batching, and
 packaging, whether your weights live on Hugging Face, local storage, or in
 Git/Git LFS.
 
-- **Code-mode execution.** Nomad exposes MCP tools as typed Python callables
+- **Programmatic Tool Calling.** Nomad exposes MCP tools as typed Python callables
 inside a sandbox, so agents can call and compose them efficiently within an
 existing execution environment.
 
