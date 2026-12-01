@@ -47,7 +47,7 @@ div.cell_output img {
     max-width: 100%;
 }
 
-/* Homepage guide cards: page title, illustration, then task description. */
+/* Guide cards: page title, illustration, then task description. */
 .nomad-start-grid {
     --nomad-card-accent: var(--color-brand-primary);
     margin-top: 1.5rem;

@@ -45,6 +45,7 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 extensions = [
     "asciinema_player",
     "myst_nb",
+    "page_cards",
     "sphinx_click.ext",
     "sphinx_design",
     "sphinx.ext.autodoc",

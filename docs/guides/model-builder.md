@@ -1,3 +1,12 @@
+---
+card:
+  title: Model Builder
+  image: /_static/start-here/model-builder.svg
+  alt: A model packaged as a cube, connecting inputs to outputs.
+  subtitle: Serve your own model
+  description: Wrap your model in a {py:class}`~nomad.fm_base_tool.TorchModuleTool` and serve it with Nomad.
+---
+
 # Hosting a SciFM with Nomad
 
 This guide walks through the shortest credible path from a scientific model to

@@ -1,3 +1,12 @@
+---
+card:
+  title: Developer Documentation
+  image: /_static/start-here/developer.svg
+  alt: A code editor with a version-control branch.
+  subtitle: Contribute to Nomad
+  description: Test your changes and build the docs before submitting a pull request.
+---
+
 # Developer Documentation
 
 ## Frequent Commands

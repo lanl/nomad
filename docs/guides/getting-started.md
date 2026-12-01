@@ -1,3 +1,14 @@
+---
+card:
+  title: Getting Started
+  image: /_static/start-here/getting-started.svg
+  alt: A terminal connected to a model server.
+  subtitle: Make your first tool call
+  description: >-
+    Give agents access to models on a Nomad MCP server, or call those models
+    from your own Python script.
+---
+
 # Getting Started
 
 This guide gets you to a working connection in three common cases:
