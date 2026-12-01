@@ -1,0 +1,32 @@
+{% extends "!page.html" %}
+
+{% block announcement %}
+  {% if nomad_versions.current != nomad_versions.latest %}
+    <span class="nomad-version-notice">
+      {% if nomad_versions.current == "main" %}
+        You are viewing documentation for <strong>main</strong>, the development branch.
+      {% else %}
+        You are viewing documentation for <strong>{{ nomad_versions.current }}</strong>, an older release.
+      {% endif %}
+      <a href="{{ pathto('../latest/index.html', 1) }}">View the latest release ({{ nomad_versions.latest }}).</a>
+    </span>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+
+{% block left_sidebar %}
+  <nav class="nomad-doc-versions" aria-label="Documentation versions">
+    <details>
+      <summary>Version: {{ nomad_versions.current }}</summary>
+      <ul>
+        <li><a href="{{ pathto('../latest/index.html', 1) }}">Latest ({{ nomad_versions.latest }})</a></li>
+        <li><a href="{{ pathto('../main/index.html', 1) }}">main (development)</a></li>
+        {% for release in nomad_versions.releases %}
+          <li><a href="{{ pathto('../' ~ release ~ '/index.html', 1) }}"{% if release == nomad_versions.current %} aria-current="page"{% endif %}>{{ release }}</a></li>
+        {% endfor %}
+      </ul>
+    </details>
+  </nav>
+  {{ super() }}
+{% endblock %}

@@ -2074,6 +2074,7 @@ docs = [
     { name = "sphinx-copybutton" },
     { name = "sphinx-design" },
     { name = "sphinx-llm" },
+    { name = "sphinx-polyversion" },
 ]
 lint = [
     { name = "nbstripout" },
@@ -2135,6 +2136,7 @@ docs = [
     { name = "sphinx-copybutton", specifier = ">=0.5.2" },
     { name = "sphinx-design", specifier = ">=0.6.1" },
     { name = "sphinx-llm", specifier = ">=0.4.1" },
+    { name = "sphinx-polyversion", specifier = ">=3.0.0,<4" },
 ]
 lint = [
     { name = "nbstripout", specifier = ">=0.8.1" },
@@ -3616,6 +3618,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a0/58/0b7b9a7d071140b3705885d51932e8b62f520388c2772e4952189971727b/sphinx_markdown_builder-0.6.10.tar.gz", hash = "sha256:cd5acf88d52ea0146a712fd557404f10326dff3428a78ba928e59b1727fd4a86", size = 22688, upload-time = "2026-03-11T10:56:57.639Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c2/8f/9fecf3d081d5cd49eff83a17b9fef50ed741e6223ab3bb906de4ab0068f9/sphinx_markdown_builder-0.6.10-py3-none-any.whl", hash = "sha256:16d86738b9ac69fcbc86e373c31c6402c30af1fa8d98d0f62cc5f38bfe5fc26e", size = 16700, upload-time = "2026-03-11T10:56:56.135Z" },
+]
+
+[[package]]
+name = "sphinx-polyversion"
+version = "3.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/63/b3/4192a156c9970ab903e1bc297f98820b2fe482554bf6807b89a7be35a51d/sphinx_polyversion-3.0.0.tar.gz", hash = "sha256:b716098fb7971c14ce117d85af1f3e09c37bdddc83f37f857a489bf7dd030050", size = 32881, upload-time = "2026-07-29T13:12:02.5Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/19/e6/d0423fc188fc584257131618d82efa950afa4697397a32b0c4eb6440c3e2/sphinx_polyversion-3.0.0-py3-none-any.whl", hash = "sha256:5774b16a5f05b539d396da9f1aea0130b862790d6735f7321a4cb021749dfe44", size = 36727, upload-time = "2026-07-29T13:12:03.736Z" },
 ]
 
 [[package]]

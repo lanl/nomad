@@ -3,10 +3,13 @@ SPHINXOPTS  ?= -W --keep-going
 SOURCEDIR   = .
 BUILDDIR    = _build
 
-.PHONY: html latexpdf check clean livehtml
+.PHONY: html versioned latexpdf check clean livehtml
 
 html:
 	uv run --no-dev --group docs $(SPHINXBUILD) $(SPHINXOPTS) -b html $(SOURCEDIR) $(BUILDDIR)/html
+
+versioned:
+	uv run --no-dev --group docs sphinx-polyversion poly.py $(BUILDDIR)/versioned --sequential -v
 
 latexpdf:
 	uv run --no-dev --group docs $(SPHINXBUILD) $(SPHINXOPTS) -b latex $(SOURCEDIR) $(BUILDDIR)/latex

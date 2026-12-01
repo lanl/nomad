@@ -9,13 +9,14 @@ on:
       - published
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   UV_FROZEN: "1"
   UV_LINK_MODE: symlink
   UV_PYTHON: 3.12.12
   UV_TORCH_BACKEND: cpu
+  GIT_LFS_SKIP_SMUDGE: "1"
 jobs:
   build:
     name: Build Docs
@@ -64,15 +65,42 @@ jobs:
           name: docs-pdf
           path: docs/_build/latex/nomad-scifm.pdf
           if-no-files-found: error
+  build-versions:
+    name: Build Versioned Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Releases use the maintained publishing tooling from main while
+          # sphinx-polyversion checks out the actual sources for every tag.
+          ref: ${{ github.event_name == 'release' && 'main' || github.ref }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: docs-versioned
+      - name: Test documentation publishing
+        run: uv run --no-dev --group docs --group test pytest -q test/test_versioned_docs.py
+      - name: Build all documentation versions
+        run: uv run --no-dev --group docs sphinx-polyversion docs/poly.py docs/_build/versioned --sequential -v
+      - name: Upload versioned documentation for review
+        uses: actions/upload-artifact@v7
+        with:
+          name: docs-versioned
+          path: docs/_build/versioned
+          if-no-files-found: error
       - name: Upload Pages artifact
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'release'
         uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/_build/html
+          # The build contains a real latest -> vX.X.X symlink. This action
+          # dereferences it because Pages artifacts cannot contain symlinks.
+          path: docs/_build/versioned
   deploy:
     name: Publish Docs
-    if: github.ref == 'refs/heads/main'
-    needs: build
+    if: github.ref == 'refs/heads/main' || github.event_name == 'release'
+    needs: [build, build-versions]
     runs-on: ubuntu-latest
     permissions:
       contents: read

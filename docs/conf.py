@@ -56,6 +56,7 @@ extensions = [
 
 exclude_patterns = [
     "_build",
+    "_versioned",
     "Thumbs.db",
     ".DS_Store",
     "**/.venv/**",

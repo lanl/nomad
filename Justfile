@@ -60,3 +60,6 @@ docs live="false":
 
 docs-pdf:
     make -C docs latexpdf
+
+docs-versioned:
+    make -C docs versioned

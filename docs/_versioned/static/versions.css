@@ -1,0 +1,37 @@
+.announcement {
+    height: auto;
+    min-height: var(--header-height);
+}
+
+.announcement-content {
+    white-space: normal;
+}
+
+.nomad-version-notice {
+    display: block;
+    padding: 0.25rem 0.75rem;
+    line-height: 1.6;
+}
+
+.nomad-version-notice a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+}
+
+.nomad-doc-versions {
+    padding: 1rem;
+    border-bottom: 1px solid var(--color-background-border);
+    font-size: 0.875rem;
+}
+
+.nomad-doc-versions summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.nomad-doc-versions ul {
+    padding-left: 1.25rem;
+    margin-bottom: 0;
+    line-height: 1.8;
+}
