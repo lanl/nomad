@@ -21,21 +21,68 @@ SciFMs easier to package, deploy, and integrate into real agent workflows.
 
 ## Start Here
 
-- **Connect to a running server**:
-  {doc}`Getting Started </guides/getting-started>` shows how to launch
-  `nomad serve`, connect from MCP Inspector or Ursa, and run scripts with
-  `nomad code-mode-exec`.
-- **Host a new model**:
-  {doc}`Model Builder </guides/model-builder>` explains how to package a
-  {py:class}`nomad.fm_base_tool.TorchModuleTool`, point Nomad at model weights,
-  and validate the resulting MCP tool.
-- **Operate a deployment**:
-  {doc}`Deployment Guide </deployments/guide>` and
-  {doc}`Deployment Specification </deployments/deployment-spec>` cover the
-  container workflow and deployment requirements.
-- **Work on Nomad itself**:
-  {doc}`Developer Documentation </guides/developer>` collects contributor
-  commands, docs tasks, and environment notes.
+::::{grid} 1 1 2 2
+:gutter: 3
+:class-container: nomad-start-grid
+:class-row: sd-align-major-center
+
+:::{grid-item-card}
+:class-card: nomad-start-card
+:shadow: none
+
+{doc}`Getting Started </guides/getting-started>`
+^^^
+![A terminal connected to a model server.](_static/start-here/getting-started.svg)
++++
+**Connect to a running server**
+
+Launch `nomad serve`, connect from MCP Inspector or Ursa, and run scripts
+with `nomad code-mode-exec`.
+:::
+
+:::{grid-item-card}
+:class-card: nomad-start-card
+:shadow: none
+
+{doc}`Model Builder </guides/model-builder>`
+^^^
+![A model packaged as a cube, connecting inputs to outputs.](_static/start-here/model-builder.svg)
++++
+**Host a new model**
+
+Package a {py:class}`~nomad.fm_base_tool.TorchModuleTool`, point Nomad at
+model weights, and validate the resulting MCP tool.
+:::
+
+:::{grid-item-card}
+:class-card: nomad-start-card
+:shadow: none
+
+{doc}`Deployment Guide </deployments/guide>`
+^^^
+![A connected cluster of three model servers.](_static/start-here/deployment.svg)
++++
+**Operate a deployment**
+
+Follow the container workflow and review deployment requirements in the
+{doc}`Deployment Specification </deployments/deployment-spec>`.
+:::
+
+:::{grid-item-card}
+:class-card: nomad-start-card
+:shadow: none
+
+{doc}`Developer Documentation </guides/developer>`
+^^^
+![A code editor with a version-control branch.](_static/start-here/developer.svg)
++++
+**Work on Nomad itself**
+
+Find contributor commands, documentation tasks, and environment notes
+for developing Nomad.
+:::
+
+::::
 
 ## Key References
 
