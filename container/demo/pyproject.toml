@@ -33,3 +33,11 @@ override-dependencies = [
 
 [tool.uv.pip]
 torch-backend = "auto"
+
+[dependency-groups]
+test = [
+    "pytest>=9.0.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]

@@ -39,6 +39,7 @@ class DiffUnet2(TorchModuleTool):
     @override
     def preprocess(self, inputs: list[AutoRegressiveInput]):
         initial_states = []
+        metadata = []
         for input in inputs:
             av_density = input.initial_state.t0_fields["av_density"]
             assert isinstance(av_density, torch.Tensor)
@@ -47,9 +48,23 @@ class DiffUnet2(TorchModuleTool):
             elif av_density.ndim != 2:
                 raise RuntimeError("Invalid input shape for av_density")
 
-            initial_states.append(av_density.to(torch.float32))
+            initial_states.append(
+                av_density.to(device=self.device, dtype=torch.float32)
+            )
+            ic = input.initial_state
+            metadata.append(
+                {
+                    "dataset_name": ic.dataset_name,
+                    "grid_type": ic.grid_type,
+                    "n_spatial_dims": ic.n_spatial_dims,
+                    "dimensions": Domain(
+                        spatial_dims=ic.dimensions.spatial_dims,
+                        time=[0.0, input.duration],
+                    ),
+                }
+            )
 
-        return {"initial_states": initial_states, "inputs": inputs}
+        return {"initial_states": initial_states, "metadata": metadata}
 
     @override
     def _forward(self, model_inputs):
@@ -72,23 +87,14 @@ class DiffUnet2(TorchModuleTool):
                 strict=False,
             )
         ]
-        return {"trajectories": trajectories, **model_inputs}
+        return {"trajectories": trajectories, "metadata": model_inputs["metadata"]}
 
     @override
     def postprocess(self, model_output) -> Iterable[WellFormat]:
-        inputs: list[AutoRegressiveInput] = model_output["inputs"]
         trajectories: list[torch.Tensor] = model_output["trajectories"]
-        for traj, input in zip(trajectories, inputs, strict=False):
-            ic = input.initial_state
-            duration = input.duration
+        for traj, metadata in zip(trajectories, model_output["metadata"], strict=True):
             yield WellFormat(
-                dataset_name=ic.dataset_name,
-                grid_type=ic.grid_type,
-                n_spatial_dims=ic.n_spatial_dims,
-                dimensions=Domain(
-                    spatial_dims=ic.dimensions.spatial_dims,
-                    time=[0.0, duration],
-                ),
+                **metadata,
                 t0_fields={"av_density": traj},
             )
 
