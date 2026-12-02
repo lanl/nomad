@@ -75,11 +75,13 @@ docs = [
     "sphinx>=8.2.3",
     "sphinx-copybutton>=0.5.2",
     "sphinx-llm>=0.4.1",
+    "pytest>=9.0.1",
 ]
 [project.scripts]
 nomad = "nomad.__main__:main"
 
 [tool.pytest.ini_options]
+testpaths = ["test"]
 asyncio_mode = "auto"
 markers = [
     "asyncio: tests requiring asyncio",

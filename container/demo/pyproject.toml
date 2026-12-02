@@ -33,3 +33,12 @@ override-dependencies = [
 
 [tool.uv.pip]
 torch-backend = "auto"
+
+[dependency-groups]
+test = [
+    "matplotlib>=3.8.0",
+    "pytest>=9.0.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
