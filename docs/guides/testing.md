@@ -8,9 +8,9 @@ helper, and inherited check.
 
 ## Shared setup
 
-The examples use a small {repo_file}`adapter <test/examples/testing/example_model.py>`
+The examples use a small {repo_file}`adapter <container/demo/test/examples/example_model.py>`
 that accepts a `molecule` string and returns a numeric `score`. Its
-{repo_file}`model_directories fixture <test/examples/testing/conftest.py>` creates
+{repo_file}`model_directories fixture <container/demo/test/examples/conftest.py>` creates
 two local checkpoints with known predictions. For your model, import your
 adapter and return its checkpoint path from `model_directory`.
 
@@ -18,7 +18,7 @@ adapter and return its checkpoint path from `model_directory`.
 {external+pytest:ref}`pytest collects <python test discovery>` its concrete
 `Test...` subclasses.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :start-at: import json
 :end-before: class TestPredictionChecks
@@ -32,7 +32,7 @@ be larger than the example list.
 Run these [pytest](https://docs.pytest.org) examples from the repository root:
 
 ```bash
-uv run --group test pytest test/examples/testing
+uv run --directory container/demo --group test pytest test/examples
 ```
 
 ## Add a custom test
@@ -41,7 +41,7 @@ Use the inherited `tool` fixture to load a fresh adapter and `input_batched` to
 run a check for each configured batch size. Request `mock_fm` to record model
 calls; its default behavior runs the original forward method.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestPredictionChecks
 ```
@@ -60,7 +60,7 @@ This example assumes the adapter calls `self.fm(model_inputs)`, where
 tensor of shape `(batch, 1)`. Adapt the signature and output structure to your
 model.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestFakePredictions
 ```
@@ -82,7 +82,7 @@ Set `forward_modes` to run tests using `mock_fm` against both implementations.
 In `"real"` mode, the recorder calls the original model method directly; in
 `"mock"` mode, it calls your `fm_forward` override.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestForwardModes
 ```
@@ -94,7 +94,7 @@ its forward method. Only tests depending on `forward_mode` are repeated by mode.
 
 For a fake needed in only one custom test, configure the recorder directly:
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestOneOffFake
 ```
@@ -103,7 +103,7 @@ Use `mock_fm.side_effect` instead when the result depends on the call arguments.
 To select only cases labelled with the real mode:
 
 ```bash
-uv run --group test pytest test/examples/testing \
+uv run --directory container/demo --group test pytest test/examples \
     -k 'TestForwardModes and forward-real'
 ```
 
@@ -113,7 +113,7 @@ Return an `outputs` list in the same order as `inputs` to enable inherited
 prediction comparisons. Replace these illustrative scores with known results
 from your checkpoint.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestReferencePredictions
 ```
@@ -128,7 +128,7 @@ run. When real and fake predictions differ, `outputs` can depend on the
 To use model-specific tolerances, override the comparison method with
 {py:func}`pytest.approx`:
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestPredictionTolerance
 ```
@@ -140,7 +140,7 @@ To use model-specific tolerances, override the comparison method with
 each checkpoint, combined with their input, batch, device, and forward-mode
 parameters. This example also reads a separate reference file per checkpoint:
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestMultipleCheckpoints
 ```
@@ -156,7 +156,7 @@ need different input schemas or example sets. To diagnose suite configuration
 without loading the adapters:
 
 ```bash
-uv run --group test pytest test/examples/testing -k test_configuration
+uv run --directory container/demo --group test pytest test/examples -k test_configuration
 ```
 
 ## Fetch a hosted model
@@ -195,7 +195,7 @@ and return `RepoSpec.parse(request.param).pull()` for each source string.
 The `device` fixture covers CPU, meta, and up to two available accelerators.
 Move the model and update `tool.device` before checking preprocessing:
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestPreprocessing
 ```
@@ -219,7 +219,7 @@ real predictions as both a PNG
 plot and an HDF5 file containing the scores, inputs, and test metadata. The Agg
 canvas renders without a display.
 
-```{literalinclude} ../../test/examples/testing/test_model_tool.py
+```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestPredictionArtifacts
 ```
@@ -227,13 +227,14 @@ canvas renders without a display.
 Choose a dedicated temporary base directory to find the files after the run:
 
 ```bash
-uv run --group test pytest test/examples/testing \
+uv run --directory container/demo --group test pytest test/examples \
     -k test_save_predictions --basetemp=.pytest-artifacts
 ```
 
 The {external+pytest:ref}`pytest temporary-directory rules <tmp_path handling>`
 clear the chosen `--basetemp` directory at the next run. Collect the
-files below `.pytest-artifacts/` as CI artifacts if you want to retain them.
+files below `container/demo/.pytest-artifacts/` as CI artifacts if you want to
+retain them.
 HDF5 stores the numeric data; the PNG is the rendered plot.
 
 For adapters that return {py:class}`nomad.well_format.WellFormat`, save the full
