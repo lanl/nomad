@@ -662,7 +662,7 @@ update these files together:
 - {repo_file}`container/demo/nomad.yml <container/demo/nomad.yml>`:
   add your `fmod_models` entry, plus any helper `tools` entries and
   `tool_manager` settings needed for batching or queue depth.
-- {repo_file}`container/demo/test/test_module_tools.py <container/demo/test/test_module_tools.py>`:
+- {repo_file}`container/demo/test/ <container/demo/test>`:
   add a `TorchModuleToolTests` subclass with representative inputs and optional
   reference outputs. Run it with `uv run --directory container/demo --group test pytest`.
 - {repo_file}`container/model-card.md <container/model-card.md>`:

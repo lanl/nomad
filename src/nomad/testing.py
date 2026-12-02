@@ -2,6 +2,41 @@
 
 Import this module only in test suites; it requires
 `pytest <https://docs.pytest.org>`_.
+
+Setup
+-----
+In your adapter's Python project, install Nomad and add pytest to a test
+dependency group with `uv <https://docs.astral.sh/uv/>`_::
+
+    uv add nomad-scifm
+    uv add --group test pytest
+
+Create ``test/test_model_tool.py``. Import your adapter and its input schema,
+then provide a checkpoint directory and a few representative inputs::
+
+    from pathlib import Path
+
+    import pytest
+
+    from my_pkg.mcp import MyModelInput, MyModelTool
+    from nomad.testing import TorchModuleToolTests
+
+
+    class TestMyModelTool(TorchModuleToolTests):
+        tool_class = MyModelTool
+
+        @pytest.fixture
+        def model_directory(self) -> Path:
+            return Path("models/my-model")
+
+        @pytest.fixture
+        def inputs(self) -> list[MyModelInput]:
+            return [MyModelInput(molecule="C"), MyModelInput(molecule="CC")]
+
+Run the inherited checks with ``uv run --group test pytest test/test_model_tool.py``.
+For hosted checkpoints, return ``RepoSpec.parse(spec).pull()`` using
+:class:`nomad.hub.RepoSpec`. See :doc:`/guides/testing` for custom tests, mocking,
+reference predictions, and a complete hosted MIST example.
 """
 
 from __future__ import annotations
@@ -190,6 +225,11 @@ class TorchModuleToolTests:
         Override this fixture for your model. It runs at test setup and may
         depend on other fixtures, such as ``tmp_path``. The :meth:`tool` fixture
         passes its string path to ``from_pretrained``.
+
+        For hosted models, :class:`nomad.hub.RepoSpec` resolves a supported
+        model source and downloads or reuses its cached directory::
+
+            return RepoSpec.parse("hf://organization/model@revision").pull()
         """
         raise NotImplementedError("Override the model_directory fixture")
 
@@ -302,7 +342,12 @@ class TorchModuleToolTests:
                     for mode in self._forward_modes()
                 ]
             except pytest.UsageError as error:
-                parameters = [self._invalid_configuration(error)]
+                if metafunc.function.__name__ == "test_configuration":
+                    # Reference fixtures may depend on the mode. Give them a
+                    # valid setup value so this test can report invalid settings.
+                    parameters = [pytest.param("real", id="invalid-configuration")]
+                else:
+                    parameters = [self._invalid_configuration(error)]
             metafunc.parametrize("forward_mode", parameters, indirect=True)
 
     @staticmethod
