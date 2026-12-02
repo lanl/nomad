@@ -699,7 +699,7 @@ update these files together:
   only for code that runs in the server's own environment, such as `tools`
   callables. Add the package to `dependencies`, with a matching
   `[tool.uv.sources]` entry if it comes from Git or a local checkout.
-- {repo_file}`container/demo/test/test_module_tools.py <container/demo/test/test_module_tools.py>`:
+- {repo_file}`container/demo/test/ <container/demo/test>`:
   add a `TorchModuleToolTests` subclass with representative inputs and optional
   reference outputs. Run it with `uv run --directory container/demo --group test pytest`.
 - {repo_file}`container/model-card.md <container/model-card.md>`:

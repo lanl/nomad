@@ -1460,6 +1460,7 @@ provides-extras = ["otel"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "nbstripout", specifier = ">=0.8.1" },
     { name = "prek", specifier = ">=0.2.0" },
     { name = "pytest", specifier = ">=9.0.1" },
@@ -1492,6 +1493,7 @@ lint = [
     { name = "ruff", specifier = "==0.14.14" },
 ]
 test = [
+    { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "pytest", specifier = ">=9.0.1" },
     { name = "pytest-asyncio", specifier = ">=1.3.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },

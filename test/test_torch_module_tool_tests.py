@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -148,6 +150,17 @@ class TestForwardModes(AdapterExamples):
         values = torch.tensor([3])
         torch.testing.assert_close(other(values), values)
         mock_fm.assert_not_called()
+
+
+class InvalidForwardModesExamples(AdapterExamples):
+    """Collected only by the subprocess regression test below."""
+
+    forward_modes = []
+
+    @pytest.fixture
+    def outputs(self, inputs, forward_mode):
+        assert forward_mode in {"real", "mock"}
+        return [Output(value=item.value + 1) for item in inputs]
 
 
 @pytest.fixture
@@ -487,6 +500,33 @@ def test_invalid_forward_modes(tmp_path, modes):
     suite.forward_modes = modes
     with pytest.raises(AssertionError, match="forward_modes"):
         suite.test_configuration(tmp_path, [Input(value=1)], None)
+
+
+def test_invalid_forward_modes_are_not_hidden_by_reference_fixtures():
+    node = (
+        f"{Path(__file__).resolve()}::InvalidForwardModesExamples::test_configuration"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            node,
+            "-o",
+            "python_classes=InvalidForwardModesExamples",
+            "-p",
+            "no:cacheprovider",
+            "-q",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, (
+        result.stdout + result.stderr
+    )
+    assert "forward_modes must be a nonempty list" in result.stdout
+    assert "1 failed" in result.stdout
 
 
 @pytest.mark.parametrize("method", [None, "", 3])
