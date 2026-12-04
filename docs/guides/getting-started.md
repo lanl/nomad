@@ -1,8 +1,8 @@
 ---
 card:
   title: Getting Started
-  image: /_static/start-here/getting-started.svg
-  alt: A terminal connected to a model server.
+  image: /../assets/icon.png
+  alt: Nomad logo.
   subtitle: Make your first tool call
   description: >-
     Give agents access to models on a Nomad MCP server, or call those models

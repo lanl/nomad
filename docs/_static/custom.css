@@ -120,6 +120,7 @@ div.cell_output img {
     width: 100%;
     height: auto;
     aspect-ratio: 15 / 8;
+    object-fit: contain;
 }
 
 .nomad-start-card .sd-card-footer {
