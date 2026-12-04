@@ -5,9 +5,13 @@
     for (const link of selector.querySelectorAll("a[data-version]")) {
         if (window.nomadVersionPages?.[link.dataset.version]?.includes(page)) {
             const destination = new URL(page, link.href);
-            destination.hash = location.hash;
-            destination.search = location.search;
-            link.href = destination.href;
+            const updateLink = () => {
+                destination.hash = location.hash;
+                destination.search = location.search;
+                link.href = destination.href;
+            };
+            updateLink();
+            window.addEventListener("hashchange", updateLink);
         }
     }
 
