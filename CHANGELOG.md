@@ -71,4 +71,3 @@ Initial Public Release of Nomad
 [#20]: https://github.com/lanl/nomad/pull/20
 [#23]: https://github.com/lanl/nomad/pull/23
 [#25]: https://github.com/lanl/nomad/pull/23
-
