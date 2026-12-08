@@ -17,6 +17,7 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 from packaging.requirements import InvalidRequirement, Requirement
 
+from .copycow import copy_cow
 from .hub import get_cache_root
 
 logger = logging.getLogger(__name__)
@@ -428,15 +429,11 @@ def copy_local_source(source: Path, destination: Path) -> None:
         source: The file or directory a ``file:`` requirement points at.
         destination: Where to put the copy; must not exist yet.
     """
-    if source.is_file():
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-        return
 
     def ignore(root: str, names: list[str]) -> list[str]:
         return [name for name in names if _is_skipped_source_dir(Path(root), name)]
 
-    shutil.copytree(source, destination, ignore=ignore)
+    copy_cow(source, destination, ignore=ignore)
 
 
 def _is_skipped_source_dir(parent: Path, name: str) -> bool:
@@ -529,7 +526,12 @@ def _nomad_checkout_material(source_root: Path) -> bytes:
 
 def _run(command: list[str], *, cwd: Path) -> None:
     try:
-        subprocess.run(command, cwd=cwd, check=True)
+        # Send the child's stdout to our stderr (fd 2). Installers such as pip
+        # print their logs to stdout, which would corrupt an MCP server whose
+        # stdout carries the stdio protocol. The raw fd is used rather than
+        # sys.stderr because sys.stderr may be replaced by an object with no
+        # file descriptor, which subprocess cannot redirect to.
+        subprocess.run(command, cwd=cwd, check=True, stdout=2)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"{Path(command[0]).name} exited with status {exc.returncode}"

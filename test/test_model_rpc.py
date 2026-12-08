@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 import torch
 from fastmcp import FastMCP
-from pydantic import BaseModel, ValidationError
+from jsonschema.exceptions import SchemaError
+from pydantic import BaseModel, Field, ValidationError
 
 from nomad.config import ToolManagerConfig
 from nomad.jsonrpc import METHOD_NOT_FOUND
@@ -125,6 +126,37 @@ def test_model_worker_validates_outputs_against_declared_schema():
 
     with pytest.raises(ValidationError, match="value"):
         worker.run_batch({"model": model, "inputs": [{"value": 2}], "batch_size": 1})
+
+
+class AliasedInput(BaseModel):
+    value: int = Field(alias="inValue")
+
+
+class AliasedOutput(BaseModel):
+    result: int = Field(alias="outValue")
+
+
+def test_model_worker_dumps_outputs_by_alias():
+    class AliasedTool:
+        args_schema = AliasedInput
+        output_schema = AliasedOutput
+        device = torch.device("cpu")
+
+        @staticmethod
+        def batch_as_completed(inputs, max_concurency=None):
+            return [AliasedOutput(outValue=item.value + 1) for item in inputs]
+
+    model = {"model_class": "fixture.Tool", "source": "weights", "device": "cpu"}
+    worker = ModelWorker()
+    # Pretend the tool was loaded from ``model`` so run_batch does not reload it.
+    worker.tool = AliasedTool()
+    worker._loaded_key = ("fixture.Tool", "weights", None)
+
+    # The output keys must match the advertised schema, which uses aliases.
+    assert "outValue" in AliasedOutput.model_json_schema()["properties"]
+    assert worker.run_batch(
+        {"model": model, "inputs": [{"inValue": 2}], "batch_size": 1}
+    ) == [{"outValue": 3}]
 
 
 def test_model_worker_run_batch_reloads_after_unload_and_offload(
@@ -324,6 +356,123 @@ async def test_slot_reuses_worker_for_same_environment_and_replaces_for_new_one(
     assert created[-1].closed
     assert slot.worker is None
     await manager.aclose()
+
+
+def _validation_remote(name: str, args_schema: dict) -> RemoteModel:
+    return RemoteModel(
+        environment=ModelEnvironment(("validation",)),
+        model_class="fixture.Tool",
+        source=name,
+        name=name,
+        description=name,
+        batch_size=1,
+        args_schema=args_schema,
+        output_schema={"type": "object"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_remote_tool_input_is_validated_before_queueing(monkeypatch):
+    batches = []
+
+    class FakeProcess:
+        def __init__(self, environment, *, timeout_seconds):
+            self.alive = True
+            self.pid = 1
+
+        def load(self, remote, device):
+            return {}
+
+        def run_batch(self, remote, device, inputs, *, batch_size):
+            batches.append(list(inputs))
+            return [{} for _ in inputs]
+
+        def request(self, method, params=None):
+            return None
+
+        def close(self):
+            self.alive = False
+
+    monkeypatch.setattr("nomad.torch_tool_manager.ModelProcess", FakeProcess)
+    manager = TorchModelToolManager(device_provider=lambda: [torch.device("cpu")])
+    manager.register_remote_tool(
+        _validation_remote(
+            "required",
+            {
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+            },
+        )
+    )
+    manager.register_remote_tool(
+        _validation_remote(
+            "optional",
+            {"type": "object", "properties": {"value": {"type": "integer"}}},
+        )
+    )
+
+    try:
+        with pytest.raises(ValueError, match=r"\$\.value.*not of type 'integer'"):
+            await manager.call_tool("required", {"value": "one"})
+        with pytest.raises(ValueError, match="'value' is a required property"):
+            await manager.call_tool("required")
+        # Rejected requests never reach the worker, so they cannot fail a batch.
+        assert batches == []
+
+        # An empty payload is valid when the schema requires nothing.
+        assert await manager.call_tool("optional") == {}
+        assert batches == [[{}]]
+    finally:
+        await manager.aclose()
+
+
+@pytest.mark.asyncio
+async def test_remote_tool_serializes_model_input_by_alias(monkeypatch):
+    batches = []
+
+    class FakeProcess:
+        def __init__(self, environment, *, timeout_seconds):
+            self.alive = True
+            self.pid = 1
+
+        def load(self, remote, device):
+            return {}
+
+        def run_batch(self, remote, device, inputs, *, batch_size):
+            batches.append(list(inputs))
+            return [{"outValue": item["inValue"] + 1} for item in inputs]
+
+        def request(self, method, params=None):
+            return None
+
+        def close(self):
+            self.alive = False
+
+    monkeypatch.setattr("nomad.torch_tool_manager.ModelProcess", FakeProcess)
+    manager = TorchModelToolManager(device_provider=lambda: [torch.device("cpu")])
+    manager.register_remote_tool(
+        _validation_remote("aliased", AliasedInput.model_json_schema())
+    )
+
+    try:
+        # A model instance is sent under its aliases, which is what both the
+        # advertised schema and the worker's model_validate expect.
+        result = await manager.call_tool("aliased", AliasedInput(inValue=2))
+        assert result == {"outValue": 3}
+        assert batches == [[{"inValue": 2}]]
+    finally:
+        await manager.aclose()
+
+
+def test_register_remote_tool_rejects_invalid_schema():
+    manager = TorchModelToolManager(device_provider=lambda: [torch.device("cpu")])
+
+    with pytest.raises(SchemaError):
+        manager.register_remote_tool(
+            _validation_remote("broken", {"type": "not-a-type"})
+        )
+    assert "broken" not in manager._tools
 
 
 def test_device_memory_includes_host_and_model_worker(monkeypatch):
