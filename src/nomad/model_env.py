@@ -8,7 +8,6 @@ import sys
 import sysconfig
 from dataclasses import dataclass, field
 from hashlib import blake2b
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -483,45 +482,44 @@ def _python_runtime_identity() -> bytes:
     ).encode()
 
 
+def _installed_requirement(package: str) -> str:
+    """Get the PEP-508 spec for an installed package"""
+    import json
+    from importlib.metadata import distribution
+    from urllib.parse import quote, urlsplit
+    from packaging.direct_url import DirectUrl
+
+    dist = distribution(package)
+    name = dist.metadata["Name"]
+    raw = dist.read_text("direct_url.json")
+    if raw is None:
+        return f"{name}=={dist.version}"
+
+    origin = DirectUrl.from_dict(json.loads(raw))
+    url = urlsplit(origin.url)
+    fragments = [url.fragment] if url.fragment else []
+
+    if vcs := origin.vcs_info:
+        url = url._replace(
+            scheme=f"{vcs.vcs}+{url.scheme}",
+            path=f"{url.path}@{vcs.commit_id}",
+        )
+
+    if origin.archive_info and origin.archive_info.hashes:
+        hashes = origin.archive_info.hashes
+        algorithm = "sha256" if "sha256" in hashes else next(iter(hashes))
+        fragments.append(f"{algorithm}={hashes[algorithm]}")
+
+    if origin.subdirectory:
+        fragments.append(f"subdirectory={quote(origin.subdirectory)}")
+
+    url = url._replace(fragment="&".join(fragments))
+    return f"{name} @ {url.geturl()}"
+
+
 def _nomad_requirement() -> tuple[str, bytes]:
     """Return the running Nomad requirement and raw project checksum material."""
-    source_root = Path(__file__).resolve().parent.parent.parent
-    pyproject = source_root / "pyproject.toml"
-    if pyproject.is_file():
-        return (
-            f"nomad-scifm @ {source_root.as_uri()}",
-            _nomad_checkout_material(source_root),
-        )
-
-    try:
-        installed_version = version("nomad-scifm")
-    except PackageNotFoundError as exc:  # pragma: no cover - broken installation
-        raise RuntimeError(
-            "Cannot construct a model environment because Nomad is not installed"
-        ) from exc
-    requirement = f"nomad-scifm=={installed_version}"
-    return requirement, b""
-
-
-def _nomad_checkout_material(source_root: Path) -> bytes:
-    """Return checksum material for a Nomad source checkout.
-
-    Covers ``pyproject.toml`` and the ``src`` tree that gets installed, so any
-    edit to Nomad's code or dependencies gives model environments a new
-    identity, while edits to tests or docs do not.
-
-    Args:
-        source_root: The checkout's root directory.
-
-    Returns:
-        The checksum material.
-    """
-    return b"\0".join(
-        (
-            (source_root / "pyproject.toml").read_bytes(),
-            _local_source_digest(source_root / "src"),
-        )
-    )
+    return _installed_requirement("nomad-scifm"), b""
 
 
 def _run(command: list[str], *, cwd: Path) -> None:

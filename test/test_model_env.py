@@ -281,24 +281,6 @@ def test_uv_refreshes_only_local_file_packages(monkeypatch, tmp_path: Path):
     assert refreshed == expected
 
 
-def test_nomad_checkout_material_tracks_source_not_docs(tmp_path: Path):
-    checkout = tmp_path / "nomad"
-    (checkout / "src" / "nomad").mkdir(parents=True)
-    (checkout / "docs").mkdir()
-    (checkout / "pyproject.toml").write_text("[project]\nname = 'nomad-scifm'\n")
-    module = checkout / "src" / "nomad" / "module.py"
-    module.write_text("VALUE = 1\n")
-    original = model_env._nomad_checkout_material(checkout)
-
-    (checkout / "docs" / "guide.md").write_text("docs")
-    (checkout / "src" / "nomad" / "__pycache__").mkdir()
-    (checkout / "src" / "nomad" / "__pycache__" / "module.pyc").write_bytes(b"pyc")
-    assert model_env._nomad_checkout_material(checkout) == original
-
-    module.write_text("VALUE = 2\n")
-    assert model_env._nomad_checkout_material(checkout) != original
-
-
 def test_environment_cache_is_reused(monkeypatch, tmp_path: Path):
     commands: list[list[str]] = []
     installed_requirements: list[str] = []
