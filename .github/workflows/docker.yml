@@ -23,7 +23,7 @@ jobs:
       output: image
       file: Dockerfile
       platforms: linux/amd64,linux/arm64
-      push: ${{ github.event_name == 'push' || github.event_name == 'release' }}
+      push: true
       meta-images: ghcr.io/${{ github.repository }}
       meta-tags: |
         type=semver,pattern=v{{version}}
