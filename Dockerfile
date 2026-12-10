@@ -39,8 +39,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Install nomad
 COPY ./src/ pyproject.toml uv.lock README.md /opt/nomad/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-editable \
-    --complie-bytecode --directory /opt/nomad \
+    uv sync --frozen --no-editable --directory /opt/nomad \
     && ln -sf /opt/nomad/.venv/bin/nomad /usr/local/bin/
 
 EXPOSE 38217
