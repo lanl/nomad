@@ -32,12 +32,12 @@ RUN chmod 755 /usr/local/bin/git-credential-k8s-secret \
     && git config --system credential.helper /usr/local/bin/git-credential-k8s-secret
 
 # Install the dependencies
+COPY pyproject.toml uv.lock README.md /opt/nomad/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=bind,source=uv.lock,target=uv.lock \
-    uv sync --frozen --no-install-project
+    uv sync --frozen --no-install-project --directory /opt/nomad
 
 # Install nomad
-COPY ./src/ pyproject.toml uv.lock README.md /opt/nomad/
+COPY src/ /opt/nomad/src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-editable --directory /opt/nomad \
     && ln -sf /opt/nomad/.venv/bin/nomad /usr/local/bin/
