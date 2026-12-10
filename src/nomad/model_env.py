@@ -487,6 +487,7 @@ def _installed_requirement(package: str) -> str:
     import json
     from importlib.metadata import distribution
     from urllib.parse import quote, urlsplit
+
     from packaging.direct_url import DirectUrl
 
     dist = distribution(package)
