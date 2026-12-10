@@ -34,7 +34,7 @@ jobs:
       cache-scope: nomad-image
       cache-mode: max
       sbom: true
-      sign: auto
+      sign: ${{ github.event_name == 'pull_request' && 'false' || 'auto' }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
