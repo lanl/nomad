@@ -22,11 +22,10 @@ class TestHostedMistModel(TorchModuleToolTests):
         ).pull()
 
     @pytest.fixture
-    def inputs(self) -> list[Molecule]:
+    def queries(self) -> list[Molecule]:
         return [Molecule(smi="CCO"), Molecule(smi="CC(=O)O")]
 
-    def test_solubility(self, tool, obs):
-        molecule, _ = obs
-        prediction = tool(molecule)
-        assert prediction.molecule == molecule.smi
+    def test_solubility(self, tool, input):
+        prediction = tool(input)
+        assert prediction.molecule == input.smi
         assert math.isfinite(prediction.properties["log_solubility"].value)

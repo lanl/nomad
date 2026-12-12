@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import torch
@@ -13,7 +11,13 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from nomad import fm_base_tool
 from nomad.fm_base_tool import TorchModuleTool, default_device
-from nomad.testing import TorchModuleToolTests, _test_devices, assert_device, tensors
+from nomad.testing import (
+    TorchModuleToolTests,
+    _test_devices,
+    assert_device,
+    assert_pipeline,
+    tensors,
+)
 
 
 class Input(BaseModel):
@@ -63,24 +67,40 @@ class AdapterExamples(TorchModuleToolTests):
         return tmp_path
 
     @pytest.fixture
-    def inputs(self) -> list[Input]:
+    def queries(self) -> list[Input]:
         return [Input(value=1), Input(value=3), Input(value=7)]
+
+
+def test_required_fixtures_are_abstract():
+    assert TorchModuleToolTests.__abstractmethods__ == {"model_directory", "queries"}
+    with pytest.raises(TypeError, match="model_directory.*queries"):
+        TorchModuleToolTests()
 
 
 class TestWithExpectedOutputs(AdapterExamples):
     max_batch_size = 5
 
     @pytest.fixture
-    def outputs(self) -> list[Output]:
-        return [Output(value=2), Output(value=4), Output(value=8)]
+    def queries(self) -> tuple[list[Input], list[Output]]:
+        return (
+            [Input(value=1), Input(value=3), Input(value=7)],
+            [Output(value=2), Output(value=4), Output(value=8)],
+        )
 
     def test_loading_defaults_to_cpu(self, tool):
         assert fm_base_tool.default_device() == torch.device("cpu")
         assert default_device() == torch.device("cpu")
         assert tool.device == torch.device("cpu")
 
-    def test_single_pair(self, obs):
+    def test_mock_records_original_forward(self, tool, mock_fm):
+        values = torch.tensor([3])
+        torch.testing.assert_close(tool.fm(input=values), values)
+        mock_fm.assert_called_once_with(input=values)
+        assert tool.fm.called
+
+    def test_single_pair(self, obs, input):
         item, expected = obs
+        assert input is item
         assert expected.value == item.value + 1
 
     def test_batch_pairs(self, input_batched, obs_batched):
@@ -97,33 +117,32 @@ class TestWithExpectedOutputs(AdapterExamples):
 
 
 class TestWithoutExpectedOutputs(AdapterExamples):
-    max_batch_size = 1
+    max_batch_size = 3
+
+    def test_single_input(self, input):
+        assert isinstance(input, Input)
 
     def test_missing_references(self, obs, obs_batched):
         assert obs[1] is None
-        assert obs_batched[1] == [None]
+        assert obs_batched[1] is None
 
 
-class TestForwardModes(AdapterExamples):
-    forward_modes = ["real", "mock"]
-
+class TestCustomForward(AdapterExamples):
     def fm_forward(self, forward, input):
         return input * 2
 
     @pytest.fixture
-    def outputs(self, inputs, forward_mode):
-        factor = 2 if forward_mode == "mock" else 1
-        return [Output(value=item.value * factor + 1) for item in inputs]
+    def queries(self) -> tuple[list[Input], list[Output]]:
+        inputs = [Input(value=1), Input(value=3), Input(value=7)]
+        return inputs, [Output(value=item.value * 2 + 1) for item in inputs]
 
-    def test_custom_pipeline_and_call_inspection(
-        self, tool, obs, mock_fm, forward_mode
-    ):
+    def test_custom_pipeline_and_call_inspection(self, tool, obs, mock_fm):
         item, expected = obs
-        self.assert_pipeline(tool, [item], [expected], mock_fm)
+        assert_pipeline(tool, [item], [expected], self.assert_output)
         assert mock_fm.call_args.args[0].tolist() == [item.value]
-        assert tool.fm.called == (forward_mode == "real")
+        assert not tool.fm.called
 
-    def test_keyword_arguments_and_pytorch_hooks(self, tool, mock_fm, forward_mode):
+    def test_keyword_arguments_and_pytorch_hooks(self, tool, mock_fm):
         hook = Mock(return_value=None)
         handle = tool.fm.register_forward_hook(hook)
         values = torch.tensor([3.0])
@@ -131,8 +150,7 @@ class TestForwardModes(AdapterExamples):
             result = tool.fm(input=values)
         finally:
             handle.remove()
-        factor = 2 if forward_mode == "mock" else 1
-        torch.testing.assert_close(result, values * factor)
+        torch.testing.assert_close(result, values * 2)
         mock_fm.assert_called_with(input=values)
         hook.assert_called()
 
@@ -152,17 +170,6 @@ class TestForwardModes(AdapterExamples):
         mock_fm.assert_not_called()
 
 
-class InvalidForwardModesExamples(AdapterExamples):
-    """Collected only by the subprocess regression test below."""
-
-    forward_modes = []
-
-    @pytest.fixture
-    def outputs(self, inputs, forward_mode):
-        assert forward_mode in {"real", "mock"}
-        return [Output(value=item.value + 1) for item in inputs]
-
-
 @pytest.fixture
 def adapter():
     return Adapter(fm=torch.nn.Identity(), device=torch.device("cpu"))
@@ -177,31 +184,97 @@ def mock_fm(adapter, monkeypatch):
 
 def test_rejects_wrong_input_type(adapter, mock_fm):
     with pytest.raises(AssertionError, match="Input does not match args_schema"):
-        TorchModuleToolTests().test_pipeline(adapter, (Output(value=1), None), mock_fm)
+        AdapterExamples().test_pipeline(adapter, (Output(value=1), None), mock_fm)
 
 
 def test_rejects_wrong_output_type(adapter, monkeypatch, mock_fm):
     monkeypatch.setattr(Adapter, "postprocess", lambda self, values: [Input(value=2)])
     with pytest.raises(AssertionError, match="Output does not match output_schema"):
-        TorchModuleToolTests().test_pipeline(adapter, (Input(value=1), None), mock_fm)
+        AdapterExamples().test_pipeline(adapter, (Input(value=1), None), mock_fm)
 
 
 def test_rejects_missing_outputs(adapter, monkeypatch, mock_fm):
     monkeypatch.setattr(Adapter, "postprocess", lambda self, values: [])
     with pytest.raises(AssertionError, match="one output per input"):
-        TorchModuleToolTests().test_pipeline(adapter, (Input(value=1), None), mock_fm)
+        AdapterExamples().test_pipeline(adapter, (Input(value=1), None), mock_fm)
 
 
-def test_rejects_incorrect_prediction(adapter, mock_fm):
-    with pytest.raises(AssertionError, match="Expected 40, got 4"):
-        TorchModuleToolTests().test_pipeline(
-            adapter, (Input(value=3), Output(value=40)), mock_fm
-        )
+def test_default_accepts_different_reference_value(adapter, mock_fm):
+    AdapterExamples().test_pipeline(
+        adapter, (Input(value=3), Output(value=40)), mock_fm
+    )
+
+
+@pytest.mark.parametrize("references", [None, [Output(value=4), Output(value=2)]])
+def test_assert_output_receives_each_input_and_optional_reference(adapter, references):
+    check = Mock()
+    inputs = [Input(value=3), Input(value=1)]
+    assert assert_pipeline(adapter, inputs, references, assert_output=check) is None
+    assert check.call_args_list == [
+        call(inputs[0], Output(value=4), references[0] if references else None),
+        call(inputs[1], Output(value=2), references[1] if references else None),
+    ]
+
+
+def test_standalone_pipeline_without_references_or_callback(adapter):
+    assert_pipeline(adapter, [Input(value=1)])
+
+
+def test_assert_pipeline_checks_each_prediction_as_it_is_yielded(adapter, monkeypatch):
+    inputs = [Input(value=1), Input(value=3)]
+    predictions = [Output(value=2), Output(value=4)]
+    check = Mock()
+
+    def stream(inputs, **kwargs):
+        yield predictions[0]
+        check.assert_called_once_with(inputs[0], predictions[0], None)
+        yield predictions[1]
+
+    stream_batch = Mock(side_effect=stream)
+    monkeypatch.setattr(Adapter, "batch_as_completed", stream_batch)
+    assert_pipeline(adapter, inputs, assert_output=check)
+    stream_batch.assert_called_once()
+    assert check.call_args_list[-1] == call(inputs[1], predictions[1], None)
+
+
+def test_assert_pipeline_rejects_extra_predictions(adapter, monkeypatch):
+    monkeypatch.setattr(
+        Adapter, "postprocess", lambda self, values: [Output(value=2)] * 2
+    )
+    with pytest.raises(AssertionError, match="one output per input"):
+        assert_pipeline(adapter, [Input(value=1)])
+    assert "_forward" not in vars(adapter)
+
+
+@pytest.mark.parametrize("references", [None, [Output(value=4), Output(value=2)]])
+def test_batched_pipeline_calls_suite_output_hook(adapter, mock_fm, references):
+    suite = AdapterExamples()
+    suite.assert_output = Mock()
+    inputs = [Input(value=3), Input(value=1)]
+    suite.test_pipeline_batched(adapter, (inputs, references), mock_fm)
+    first, second = references if references is not None else (None, None)
+    assert suite.assert_output.call_args_list == [
+        call(inputs[0], Output(value=4), first),
+        call(inputs[1], Output(value=2), second),
+    ]
+
+
+@pytest.mark.parametrize("references", [[], [Output(value=2), Output(value=2)]])
+def test_assert_pipeline_rejects_unpaired_references(adapter, references):
+    with pytest.raises(AssertionError, match="one entry per input"):
+        assert_pipeline(adapter, [Input(value=1)], references)
+
+
+def test_assert_pipeline_rejects_missing_reference_in_list(adapter):
+    with pytest.raises(
+        AssertionError, match="Reference output does not match output_schema"
+    ):
+        assert_pipeline(adapter, [Input(value=1)], [None])
 
 
 def test_rejects_wrong_reference_type(adapter, mock_fm):
     with pytest.raises(AssertionError, match="Reference output does not match"):
-        TorchModuleToolTests().test_pipeline(
+        AdapterExamples().test_pipeline(
             adapter, (Input(value=1), Input(value=2)), mock_fm
         )
 
@@ -209,8 +282,8 @@ def test_rejects_wrong_reference_type(adapter, mock_fm):
 def test_pipeline_rejects_bypassing_the_model(adapter, monkeypatch, mock_fm):
     monkeypatch.setattr(Adapter, "_forward", lambda self, values: values + 1)
     with pytest.raises(AssertionError, match="to have been called"):
-        TorchModuleToolTests().assert_pipeline(
-            adapter, [Input(value=1)], [Output(value=2)], mock_fm
+        AdapterExamples().test_pipeline(
+            adapter, (Input(value=1), Output(value=2)), mock_fm
         )
 
 
@@ -219,9 +292,7 @@ def test_pipeline_allows_multiple_model_calls(adapter, monkeypatch, mock_fm):
         return self.fm(self.fm(values)) + 1
 
     monkeypatch.setattr(Adapter, "_forward", forward)
-    TorchModuleToolTests().assert_pipeline(
-        adapter, [Input(value=1)], [Output(value=2)], mock_fm
-    )
+    AdapterExamples().test_pipeline(adapter, (Input(value=1), Output(value=2)), mock_fm)
 
 
 def test_pipeline_allows_deferred_model_calls(adapter, monkeypatch, mock_fm):
@@ -229,20 +300,16 @@ def test_pipeline_allows_deferred_model_calls(adapter, monkeypatch, mock_fm):
         yield from self.fm(values) + 1
 
     monkeypatch.setattr(Adapter, "_forward", forward)
-    TorchModuleToolTests().assert_pipeline(
-        adapter, [Input(value=1)], [Output(value=2)], mock_fm
-    )
+    AdapterExamples().test_pipeline(adapter, (Input(value=1), Output(value=2)), mock_fm)
 
 
 @pytest.mark.parametrize("device", ["cpu", "meta"])
-def test_assert_pipeline_handles_meta_failures_automatically(adapter, mock_fm, device):
+def test_pipeline_handles_meta_failures_automatically(adapter, mock_fm, device):
     adapter.device = torch.device(device)
     mock_fm.side_effect = RuntimeError("Tensor.item() cannot be called on meta tensors")
     expected = pytest.skip.Exception if device == "meta" else RuntimeError
     with pytest.raises(expected):
-        TorchModuleToolTests().assert_pipeline(
-            adapter, [Input(value=1)], [None], mock_fm
-        )
+        AdapterExamples().test_pipeline(adapter, (Input(value=1), None), mock_fm)
 
 
 def test_preprocess_checks_nested_tensors(adapter, monkeypatch):
@@ -251,7 +318,7 @@ def test_preprocess_checks_nested_tensors(adapter, monkeypatch):
 
     monkeypatch.setattr(Adapter, "preprocess", preprocess)
     with pytest.raises(AssertionError, match="expected tensor on cpu, got meta"):
-        TorchModuleToolTests().test_preprocess_device(
+        AdapterExamples().test_preprocess_device(
             adapter, [Input(value=1)], torch.device("cpu")
         )
 
@@ -259,7 +326,7 @@ def test_preprocess_checks_nested_tensors(adapter, monkeypatch):
 def test_preprocess_moves_parameters_and_buffers_to_fake_device(adapter):
     adapter.fm = torch.nn.Linear(1, 1)
     adapter.fm.register_buffer("offset", torch.tensor(1.0))
-    TorchModuleToolTests().test_preprocess_device(
+    AdapterExamples().test_preprocess_device(
         adapter, [Input(value=1)], torch.device("meta")
     )
     assert adapter.device == torch.device("meta")
@@ -286,7 +353,7 @@ def test_unsupported_meta_preprocessing_is_skipped(
         return operation(values)
 
     monkeypatch.setattr(Adapter, "preprocess", preprocess)
-    suite = TorchModuleToolTests()
+    suite = AdapterExamples()
     # These operations produce valid predictions on a real device.
     suite.test_pipeline(adapter, (Input(value=1), Output(value=2)), mock_fm)
     with pytest.raises(pytest.skip.Exception, match="Meta operation is unsupported"):
@@ -310,27 +377,91 @@ def test_unrelated_preprocessing_errors_are_not_skipped(
 
     monkeypatch.setattr(Adapter, "preprocess", preprocess)
     with pytest.raises(type(error)) as caught:
-        TorchModuleToolTests().test_preprocess_device(
+        AdapterExamples().test_preprocess_device(
             adapter, [Input(value=1)], torch.device(device)
         )
     assert caught.value is error
 
 
-def test_custom_tests_can_skip_meta_failures():
-    suite = TorchModuleToolTests()
-    with suite.skip_meta_failures():
+def test_custom_tests_can_handle_meta_errors():
+    suite = AdapterExamples()
+    with suite.handle_meta_errors():
         assert torch.ones(1).item() == 1
     with pytest.raises(pytest.skip.Exception, match="Meta operation is unsupported"):
-        with suite.skip_meta_failures():
+        with suite.handle_meta_errors():
             torch.ones(1, device="meta").item()
 
 
+def test_handle_meta_errors_overrides_the_suite_default():
+    class StrictSuite(AdapterExamples):
+        default_meta_error_action = "error"
+
+    suite = StrictSuite()
+    error = RuntimeError("Tensor.item() cannot be called on meta tensors")
+    with pytest.raises(RuntimeError) as caught, suite.handle_meta_errors(action=None):
+        raise error
+    assert caught.value is error
+
+    with suite.handle_meta_errors(action="ignore"):
+        raise error
+    with pytest.raises(pytest.skip.Exception), suite.handle_meta_errors(action="skip"):
+        raise error
+
+
+def test_ignore_default_handles_inherited_preprocess_and_inference(
+    adapter, monkeypatch, mock_fm
+):
+    class IgnoreMetaErrors(AdapterExamples):
+        default_meta_error_action = "ignore"
+
+    error = NotImplementedError("Cannot copy out of meta tensor; no data!")
+    monkeypatch.setattr(Adapter, "preprocess", Mock(side_effect=error))
+    suite = IgnoreMetaErrors()
+    device = torch.device("meta")
+    suite.test_preprocess_device(adapter, [Input(value=1)], device)
+    suite.test_pipeline(adapter, (Input(value=1), None), mock_fm)
+    suite.test_pipeline_batched(adapter, ([Input(value=1)], None), mock_fm)
+    suite.test_inference_transfer(adapter, ([Input(value=1)], None), device, mock_fm)
+    with (
+        pytest.raises(NotImplementedError) as caught,
+        suite.handle_meta_errors(device, action="error"),
+    ):
+        raise error
+    assert caught.value is error
+
+
+@pytest.mark.parametrize(
+    ("device", "error"),
+    [
+        ("cpu", RuntimeError("Tensor.item() cannot be called on meta tensors")),
+        ("meta", RuntimeError("invalid model shape")),
+    ],
+)
+def test_ignore_preserves_other_errors(device, error):
+    with pytest.raises(RuntimeError) as caught:
+        with AdapterExamples().handle_meta_errors(
+            torch.device(device), action="ignore"
+        ):
+            raise error
+    assert caught.value is error
+
+
+def test_invalid_meta_error_action(tmp_path):
+    suite = AdapterExamples()
+    with pytest.raises(ValueError, match="Unknown meta error action"):
+        with suite.handle_meta_errors(action="invalid"):
+            pass
+    suite.default_meta_error_action = None
+    with pytest.raises(AssertionError, match="default_meta_error_action"):
+        suite.test_configuration(tmp_path)
+
+
 @pytest.mark.parametrize("device", [None, "meta", "cpu", "cuda"])
-def test_skip_meta_failures_respects_the_selected_device(device):
+def test_handle_meta_errors_respects_the_selected_device(device):
     target = torch.device(device) if device is not None else None
     expected = pytest.skip.Exception if device in (None, "meta") else RuntimeError
     with pytest.raises(expected):
-        with TorchModuleToolTests().skip_meta_failures(target):
+        with AdapterExamples().handle_meta_errors(target):
             raise RuntimeError("Tensor.item() cannot be called on meta tensors")
 
 
@@ -339,7 +470,7 @@ def test_preprocess_allows_cpu_tensors(adapter, monkeypatch):
         return torch.tensor([item.value for item in inputs], device="cpu")
 
     monkeypatch.setattr(Adapter, "preprocess", preprocess)
-    TorchModuleToolTests().test_preprocess_device(
+    AdapterExamples().test_preprocess_device(
         adapter, [Input(value=1)], torch.device("meta")
     )
 
@@ -347,7 +478,7 @@ def test_preprocess_allows_cpu_tensors(adapter, monkeypatch):
 def test_transfer_to_meta_checks_parameters_and_buffers(adapter):
     adapter.fm.register_parameter("weight", torch.nn.Parameter(torch.ones(1)))
     adapter.fm.register_buffer("offset", torch.ones(1))
-    TorchModuleToolTests().test_fm_transfer(adapter, torch.device("meta"))
+    AdapterExamples().test_fm_transfer(adapter, torch.device("meta"))
     assert adapter.device == torch.device("meta")
     assert adapter.fm.weight.device == torch.device("meta")
     assert adapter.fm.offset.device == torch.device("meta")
@@ -363,7 +494,7 @@ def test_fm_transfer_checks_tensors_outside_the_model(target):
         device=torch.device("cpu"),
         cache=SimpleNamespace(tensor=torch.ones(1, device="meta")),
     )
-    suite = TorchModuleToolTests()
+    suite = AdapterExamples()
     if target == "cpu":
         with pytest.raises(AssertionError, match=r"value.cache.tensor:.*got meta"):
             suite.test_fm_transfer(adapter, torch.device(target))
@@ -373,7 +504,7 @@ def test_fm_transfer_checks_tensors_outside_the_model(target):
 
 def test_fm_transfer_allows_cpu_cache(adapter):
     adapter.fm.cache = {"tensor": torch.ones(1)}
-    TorchModuleToolTests().test_fm_transfer(adapter, torch.device("meta"))
+    AdapterExamples().test_fm_transfer(adapter, torch.device("meta"))
     assert adapter.fm.cache["tensor"].device == torch.device("cpu")
 
 
@@ -384,14 +515,14 @@ def test_inference_transfer_allows_cpu_tensors_on_meta_target(
         return torch.tensor([item.value for item in inputs], device="cpu")
 
     monkeypatch.setattr(Adapter, "preprocess", preprocess)
-    TorchModuleToolTests().test_inference_transfer(
+    AdapterExamples().test_inference_transfer(
         adapter, ([Input(value=1)], [Output(value=2)]), torch.device("meta"), mock_fm
     )
 
 
 def test_inference_transfer_skips_unsupported_meta_operations(adapter, mock_fm):
     with pytest.raises(pytest.skip.Exception, match="Meta operation is unsupported"):
-        TorchModuleToolTests().test_inference_transfer(
+        AdapterExamples().test_inference_transfer(
             adapter,
             ([Input(value=1)], [Output(value=2)]),
             torch.device("meta"),
@@ -404,7 +535,7 @@ def test_inference_transfer_rejects_wrong_device(adapter, monkeypatch, mock_fm):
         Adapter, "preprocess", lambda self, inputs: torch.ones(1, device="meta")
     )
     with pytest.raises(AssertionError, match="expected tensor on cpu, got meta"):
-        TorchModuleToolTests().test_inference_transfer(
+        AdapterExamples().test_inference_transfer(
             adapter, ([Input(value=1)], [Output(value=2)]), torch.device("cpu"), mock_fm
         )
 
@@ -438,7 +569,7 @@ def test_pipeline_rejects_forward_tensors_on_wrong_device(
         lambda self, values: self.fm(values).to("meta"),
     )
     with pytest.raises(AssertionError, match="expected tensor on cpu, got meta"):
-        TorchModuleToolTests().test_pipeline(adapter, (Input(value=1), None), mock_fm)
+        AdapterExamples().test_pipeline(adapter, (Input(value=1), None), mock_fm)
 
 
 def test_pipeline_rejects_postprocess_tensors_on_wrong_device(
@@ -455,7 +586,7 @@ def test_pipeline_rejects_postprocess_tensors_on_wrong_device(
         lambda self, values: [TensorOutput(value=torch.empty(1, device="meta"))],
     )
     with pytest.raises(AssertionError, match="expected tensor on cpu, got meta"):
-        TorchModuleToolTests().test_pipeline(adapter, (Input(value=1), None), mock_fm)
+        AdapterExamples().test_pipeline(adapter, (Input(value=1), None), mock_fm)
 
 
 @pytest.mark.parametrize("reuse_tool", [True, False])
@@ -491,42 +622,7 @@ def test_invalid_batch_configuration(tmp_path, maximum, sizes):
     suite.max_batch_size = maximum
     suite.batch_sizes = sizes
     with pytest.raises(AssertionError):
-        suite.test_configuration(tmp_path, [Input(value=1)], None)
-
-
-@pytest.mark.parametrize("modes", [[], None, "real", ["invalid"], [True], [[]]])
-def test_invalid_forward_modes(tmp_path, modes):
-    suite = AdapterExamples()
-    suite.forward_modes = modes
-    with pytest.raises(AssertionError, match="forward_modes"):
-        suite.test_configuration(tmp_path, [Input(value=1)], None)
-
-
-def test_invalid_forward_modes_are_not_hidden_by_reference_fixtures():
-    node = (
-        f"{Path(__file__).resolve()}::InvalidForwardModesExamples::test_configuration"
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            node,
-            "-o",
-            "python_classes=InvalidForwardModesExamples",
-            "-p",
-            "no:cacheprovider",
-            "-q",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == pytest.ExitCode.TESTS_FAILED, (
-        result.stdout + result.stderr
-    )
-    assert "forward_modes must be a nonempty list" in result.stdout
-    assert "1 failed" in result.stdout
+        suite.test_configuration(tmp_path)
 
 
 @pytest.mark.parametrize("method", [None, "", 3])
@@ -534,30 +630,38 @@ def test_invalid_forward_method_name(tmp_path, method):
     suite = AdapterExamples()
     suite.fm_forward_method = method
     with pytest.raises(AssertionError, match="fm_forward_method"):
-        suite.test_configuration(tmp_path, [Input(value=1)], None)
+        suite.test_configuration(tmp_path)
 
 
 def test_invalid_forward_hook(tmp_path):
     suite = AdapterExamples()
     suite.fm_forward = None
     with pytest.raises(AssertionError, match="fm_forward must be callable"):
-        suite.test_configuration(tmp_path, [Input(value=1)], None)
+        suite.test_configuration(tmp_path)
 
 
 @pytest.mark.parametrize(
-    ("inputs", "outputs", "message"),
+    ("examples", "message"),
     [
-        ([], None, "inputs must be a nonempty list"),
-        ([1], None, "inputs must contain Pydantic models"),
-        ((Input(value=1),), None, "inputs must be a nonempty list"),
-        ([Input(value=1)] * 3, [], "one entry per input"),
-        ([Input(value=1)] * 3, [1, 2, 3], "outputs must contain Pydantic models"),
-        ([Input(value=1)] * 3, (), "outputs must be a list or None"),
+        ([], "inputs must be a nonempty list"),
+        ([1], "inputs must contain Pydantic models"),
+        ((Input(value=1),), "must return an input list or an"),
+        (([], [], []), "must return an input list or an"),
+        ((Input(value=1), [Output(value=1)]), "inputs must be a nonempty list"),
+        (([Input(value=1)], []), "one entry per input"),
+        (([Input(value=1)], [1]), "outputs must contain Pydantic models"),
+        (([Input(value=1)], None), "outputs must be a list"),
+        (([Input(value=1)], (Output(value=2),)), "outputs must be a list"),
     ],
 )
-def test_invalid_example_configuration(tmp_path, inputs, outputs, message):
+def test_invalid_example_configuration(tmp_path, examples, message):
+    class InvalidExamples(AdapterExamples):
+        @pytest.fixture
+        def queries(self):
+            return examples
+
     with pytest.raises(AssertionError, match=message):
-        AdapterExamples().test_configuration(tmp_path, inputs, outputs)
+        InvalidExamples().test_configuration(tmp_path)
 
 
 def test_invalid_tool_class(tmp_path):
@@ -566,21 +670,25 @@ def test_invalid_tool_class(tmp_path):
     with pytest.raises(
         AssertionError, match="tool_class must be a TorchModuleTool subclass"
     ):
-        suite.test_configuration(tmp_path, [Input(value=1)] * 3, None)
+        suite.test_configuration(tmp_path)
 
 
 def test_model_directory_must_exist(tmp_path):
     with pytest.raises(AssertionError, match="Model directory does not exist"):
-        AdapterExamples().test_configuration(
-            tmp_path / "missing", [Input(value=1)] * 3, None
-        )
+        AdapterExamples().test_configuration(tmp_path / "missing")
 
 
 def test_configuration_reports_multiple_problems_together(tmp_path):
-    suite = AdapterExamples()
-    suite.max_batch_size = 0
+    class InvalidExamples(AdapterExamples):
+        max_batch_size = 0
+
+        @pytest.fixture
+        def queries(self):
+            return [], [Output(value=1)]
+
+    suite = InvalidExamples()
     with pytest.raises(AssertionError) as error:
-        suite.test_configuration(tmp_path / "missing", [], [Output(value=1)])
+        suite.test_configuration(tmp_path / "missing")
     message = str(error.value)
     assert "max_batch_size must be a positive integer" in message
     assert "Model directory does not exist" in message
@@ -589,31 +697,31 @@ def test_configuration_reports_multiple_problems_together(tmp_path):
 
 
 def test_batch_size_rounding_and_deduplication():
-    suite = TorchModuleToolTests()
+    suite = AdapterExamples()
     assert suite._batch_sizes() == [1, 2]
     suite.max_batch_size = 5
     suite.batch_sizes = [1, 2, 0.5, 1.0]
     assert suite._batch_sizes() == [1, 2, 3, 5]
 
 
-def test_inputs_must_be_collection_safe():
-    class RuntimeExamples(TorchModuleToolTests):
+def test_queries_must_be_collection_safe():
+    class RuntimeExamples(AdapterExamples):
         @pytest.fixture
-        def inputs(self, tmp_path):
+        def queries(self, tmp_path):
             return [Input(value=1)]
 
     with pytest.raises(pytest.UsageError, match="taking only self"):
-        RuntimeExamples()._input_count()
+        RuntimeExamples()._collect_observations()
 
 
 def test_empty_inputs_are_rejected():
-    class EmptyExamples(TorchModuleToolTests):
+    class EmptyExamples(AdapterExamples):
         @pytest.fixture
-        def inputs(self):
+        def queries(self):
             return []
 
-    with pytest.raises(pytest.UsageError, match="inputs must return a nonempty list"):
-        EmptyExamples()._input_count()
+    with pytest.raises(pytest.UsageError, match="inputs must be a nonempty list"):
+        EmptyExamples()._collect_observations()
 
 
 def test_walks_cyclic_objects_slots_and_pydantic_state():
@@ -669,34 +777,11 @@ def test_assert_device_normalizes_devices():
     assert_device(torch.ones(1), [torch.device("cpu:0")])
 
 
-@pytest.mark.parametrize(
-    "device",
-    [device for device in _test_devices() if device.type not in {"cpu", "meta"}],
-    ids=str,
-)
-def test_reference_comparison_allows_cpu_reference_for_accelerator_result(device):
-    class TensorOutput(BaseModel):
-        model_config = ConfigDict(arbitrary_types_allowed=True)
-        value: torch.Tensor
-
-    TorchModuleToolTests().assert_output_equal(
-        TensorOutput(value=torch.ones(2, device=device)),
-        TensorOutput(value=torch.ones(2)),
-    )
-
-
-def test_reference_comparison_supports_tensor_fields():
-    class TensorOutput(BaseModel):
-        model_config = ConfigDict(arbitrary_types_allowed=True)
-        tensor: torch.Tensor
-        score: float
-
-    suite = TorchModuleToolTests()
-    expected = TensorOutput(tensor=torch.tensor([1.0, 2.0]), score=1.0)
-    suite.assert_output_equal(
-        TensorOutput(tensor=torch.tensor([1.0, 2.000001]), score=1.0000001), expected
-    )
-    with pytest.raises(AssertionError):
-        suite.assert_output_equal(
-            TensorOutput(tensor=torch.tensor([1.0, 3.0]), score=1.0), expected
-        )
+def test_default_assert_output_checks_type():
+    suite = AdapterExamples()
+    item = Input(value=1)
+    suite.assert_output(item, Output(value=2))
+    with pytest.raises(AssertionError, match="Expected output of type BaseModel"):
+        suite.assert_output(item, 2)
+    with pytest.raises(AssertionError, match="Expected output of type Output"):
+        suite.assert_output(item, item, Output(value=2))

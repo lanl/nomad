@@ -57,17 +57,20 @@ class TestFinetunedMistModel(TorchModuleToolTests):
         return tmp_path
 
     @pytest.fixture
-    def inputs(self) -> list[mist.Molecule]:
-        return [mist.Molecule(smi=smi) for smi in ("C", "CC", "O")]
-
-    @pytest.fixture
-    def outputs(self) -> list[MolecularProperties]:
-        return [
+    def queries(self) -> tuple[list[mist.Molecule], list[MolecularProperties]]:
+        examples = [("C", 1.0), ("CC", 2.0), ("O", 3.0)]
+        inputs = [mist.Molecule(smi=smi) for smi, _ in examples]
+        outputs = [
             MolecularProperties(
                 molecule=smi,
                 properties={
                     "score": Property(value=value, units=None, description=None)
                 },
             )
-            for smi, value in (("C", 1.0), ("CC", 2.0), ("O", 3.0))
+            for smi, value in examples
         ]
+        return inputs, outputs
+
+    def assert_output(self, input, output, expected_output=None):
+        if expected_output is not None:
+            assert output == expected_output

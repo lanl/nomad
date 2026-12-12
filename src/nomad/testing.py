@@ -1,63 +1,27 @@
-"""Reusable pytest contract tests for :class:`TorchModuleTool` adapters.
-
-Import this module only in test suites; it requires
-`pytest <https://docs.pytest.org>`_.
-
-Setup
------
-In your adapter's Python project, install Nomad and add pytest to a test
-dependency group with `uv <https://docs.astral.sh/uv/>`_::
-
-    uv add nomad-scifm
-    uv add --group test pytest
-
-Create ``test/test_model_tool.py``. Import your adapter and its input schema,
-then provide a checkpoint directory and a few representative inputs::
-
-    from pathlib import Path
-
-    import pytest
-
-    from my_pkg.mcp import MyModelInput, MyModelTool
-    from nomad.testing import TorchModuleToolTests
-
-
-    class TestMyModelTool(TorchModuleToolTests):
-        tool_class = MyModelTool
-
-        @pytest.fixture
-        def model_directory(self) -> Path:
-            return Path("models/my-model")
-
-        @pytest.fixture
-        def inputs(self) -> list[MyModelInput]:
-            return [MyModelInput(molecule="C"), MyModelInput(molecule="CC")]
-
-Run the inherited checks with ``uv run --group test pytest test/test_model_tool.py``.
-For hosted checkpoints, return ``RepoSpec.parse(spec).pull()`` using
-:class:`nomad.hub.RepoSpec`. See :doc:`/guides/testing` for custom tests, mocking,
-reference predictions, and a complete hosted MIST example.
-"""
-
 from __future__ import annotations
 
 import inspect
 import math
 import random
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar
-from unittest.mock import Mock
+from typing import Any, ClassVar, Literal, get_args
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 from pydantic import BaseModel
 
+from nomad._torch_module_compat import is_torch_module_tool_instance
+
 from . import fm_base_tool
 from .fm_base_tool import TorchModuleTool
+
+_MetaErrorAction = Literal["skip", "ignore", "error"]
 
 
 def tensors(value: Any) -> Iterator[tuple[str, torch.Tensor]]:
@@ -126,6 +90,54 @@ def assert_device(value: Any, allowed_devices: list[torch.device]) -> None:
         )
 
 
+def assert_pipeline[Input: BaseModel, Output: BaseModel](
+    tool: TorchModuleTool[Input, Output, Any, Any],
+    inputs: list[Input],
+    expected: list[Output] | None = None,
+    assert_output: Callable[[Input, Output, Output | None], None] | None = None,
+) -> None:
+    """Check schemas, devices, and output count as the adapter yields predictions.
+
+    If supplied, ``expected`` must have one reference per input. To check prediction
+    values, pass an ``assert_output(input, output, reference)`` callback. It runs
+    once per prediction and receives ``None`` when the reference is absent.
+    """
+    allowed_devices = [tool.device, torch.device("cpu")]
+    assert issubclass(tool.args_schema, BaseModel)
+    assert issubclass(tool.output_schema, BaseModel)
+    if expected is not None:
+        assert len(expected) == len(inputs), "expected must have one entry per input"
+    for item in inputs:
+        assert isinstance(item, tool.args_schema), "Input does not match args_schema"
+    # Check intermediate tensors during the adapter's own batch execution.
+    forward = tool._forward
+
+    def checked_forward(model_inputs):
+        assert_device(model_inputs, allowed_devices)
+        model_output = forward(model_inputs)
+        assert_device(model_output, allowed_devices)
+        return model_output
+
+    count = 0
+    with patch.object(tool, "_forward", checked_forward), torch.inference_mode():
+        for result in tool.batch_as_completed(inputs, max_concurency=len(inputs)):
+            assert count < len(inputs), "postprocess must return one output per input"
+            assert isinstance(result, tool.output_schema), (
+                "Output does not match output_schema"
+            )
+            assert_device(result, allowed_devices)
+            reference = None
+            if expected is not None:
+                reference = expected[count]
+                assert isinstance(reference, tool.output_schema), (
+                    "Reference output does not match output_schema"
+                )
+            if assert_output is not None:
+                assert_output(inputs[count], result, reference)
+            count += 1
+    assert count == len(inputs), "postprocess must return one output per input"
+
+
 def _test_devices() -> list[torch.device]:
     devices = [torch.device("cpu"), torch.device("meta")]
     accelerator = torch.accelerator.current_accelerator(check_available=True)
@@ -137,143 +149,97 @@ def _test_devices() -> list[torch.device]:
     return devices
 
 
-def _assert_equal(actual: Any, expected: Any) -> None:
-    if isinstance(expected, torch.Tensor):
-        torch.testing.assert_close(actual, expected, check_device=False)
-    elif isinstance(expected, BaseModel):
-        assert isinstance(actual, type(expected))
-        for name in type(expected).model_fields:
-            _assert_equal(getattr(actual, name), getattr(expected, name))
-        _assert_equal(actual.model_extra, expected.model_extra)
-    elif isinstance(expected, Mapping):
-        assert actual.keys() == expected.keys()
-        for key in expected:
-            _assert_equal(actual[key], expected[key])
-    elif isinstance(expected, (list, tuple)):
-        assert len(actual) == len(expected)
-        for result, reference in zip(actual, expected, strict=True):
-            _assert_equal(result, reference)
-    elif isinstance(expected, float):
-        assert actual == pytest.approx(expected), (
-            f"Expected {expected!r}, got {actual!r}"
-        )
+def _split_queries[Input: BaseModel, Output: BaseModel](
+    queries: list[Input] | tuple[list[Input], list[Output]],
+) -> tuple[list[Input], list[Output] | None]:
+    if isinstance(queries, tuple):
+        if len(queries) != 2:
+            raise pytest.UsageError(
+                "queries must return an input list or an (inputs, outputs) tuple"
+            )
+        inputs, outputs = queries
+        if not isinstance(outputs, list):
+            raise pytest.UsageError("query outputs must be a list")
     else:
-        assert actual == expected, f"Expected {expected!r}, got {actual!r}"
+        inputs, outputs = queries, None
+
+    errors = []
+    if not isinstance(inputs, list) or not inputs:
+        errors.append("query inputs must be a nonempty list")
+    elif not all(isinstance(item, BaseModel) for item in inputs):
+        errors.append("query inputs must contain Pydantic models")
+    if outputs is not None:
+        if isinstance(inputs, list) and len(inputs) != len(outputs):
+            errors.append("query outputs must have one entry per input")
+        if not all(isinstance(item, BaseModel) for item in outputs):
+            errors.append("query outputs must contain Pydantic models")
+    if errors:
+        raise pytest.UsageError("\n- ".join(errors))
+
+    return inputs, outputs
 
 
-class TorchModuleToolTests:
+class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
     """Reusable pytest checks for :class:`~nomad.fm_base_tool.TorchModuleTool`.
 
-    Subclass with a ``Test``-prefixed name, set :attr:`tool_class`, and override
-    the :meth:`model_directory` and :meth:`inputs` fixtures using :func:`pytest.fixture`.
-    Optionally provide
-    :meth:`outputs` for reference predictions. See the
-    :doc:`model builder guide </guides/model-builder>` for a minimal suite.
+    In a ``Test``-prefixed subclass, set :attr:`tool_class` and define the
+    :meth:`model_directory` and :meth:`queries` fixtures. The inherited tests check
+    model loading, schemas, single and batched predictions, and device placement.
 
-    The inherited tests validate configuration, independent model loading,
-    input/output schema types, individual and batched predictions, and tensor
-    placement. Pipeline tests use :meth:`assert_pipeline` to run ``preprocess`` →
-    ``_forward`` → ``postprocess`` under ``torch.inference_mode()``. They require
-    Pydantic schemas, one result per input, and results matching ``output_schema``.
-    Supplied reference values
-    are compared with :meth:`assert_output_equal`. Model calls are recorded by
-    :meth:`mock_fm`; pipeline tests check that the model was invoked.
-
-    Each input generates an :meth:`obs` case. Batch fixtures sample randomly
-    with replacement using a fixed seed, preserving input/output pairs and
-    copying repeated examples independently. :attr:`batch_sizes` controls the
-    sizes. :meth:`test_configuration` reports invalid settings together;
-    cases that cannot be generated are skipped with a pointer to that test.
-
-    Nomad's default device is patched to CPU for each test. Transfer tests move
-    a fresh tool to each :meth:`device` before checking it. Tensor checks allow
-    ``tool.device`` or CPU throughout nested containers and objects; the CPU
-    pipeline test permits only CPU tensors. Unsupported meta operations are
-    skipped through :meth:`skip_meta_failures`, while CPU and available
-    accelerator cases exercise real values.
-
-    Override :meth:`fm_forward` to replace model computation. Its default calls
-    the original method. Set :attr:`forward_modes` to ``["real", "mock"]`` to
-    exercise both the original method and your override; both record calls.
-
-    Custom tests can use :meth:`obs`, :meth:`input_batched`, :meth:`obs_batched`,
-    :meth:`device`, :meth:`tool`, and :meth:`mock_fm`, along with the module-level
-    :func:`tensors` and :func:`assert_device` helpers.
+    See :doc:`/guides/testing` for examples.
     """
 
-    #: Adapter subclass to load and test.
     tool_class: ClassVar[type[TorchModuleTool]]
-    #: Largest batch to test; must be a positive integer, excluding booleans.
+    """Adapter class to load and test."""
+
     max_batch_size: ClassVar[int] = 2
-    #: Nonempty list of absolute integer sizes or finite float fractions in
-    #: ``(0, 1]`` of ``max_batch_size``, rounded up. Resolved sizes must be between
-    #: 1 and the maximum; duplicates run once. For a maximum of 5, the default
-    #: ``[1, 0.5, 1.0]`` tests sizes 1, 3, and 5.
+    """Maximum number of examples in a test batch."""
+
     batch_sizes: ClassVar[list[int | float]] = [1, 0.5, 1.0]
-    #: Model method to wrap. ``forward`` intercepts ``tool.fm(...)``; use e.g.
-    #: ``"predict_batch"`` for adapters that call that method instead.
+    """Integer batch sizes or fractions of :attr:`max_batch_size` (rounded up)."""
+
     fm_forward_method: ClassVar[str] = "forward"
-    #: Modes for tests using ``mock_fm``: ``"real"`` calls the original method,
-    #: ``"mock"`` calls the overridable ``fm_forward`` hook. Both record calls.
-    #: Defaults to the hook, which delegates to the original unless overridden.
-    forward_modes: ClassVar[list[str]] = ["mock"]
+    """Name of the method on ``tool.fm`` that :meth:`mock_fm` wraps."""
+
+    default_meta_error_action: ClassVar[_MetaErrorAction] = "skip"
+    """Default action for unsupported meta operations in :meth:`handle_meta_errors`."""
 
     @pytest.fixture
+    @abstractmethod
     def model_directory(self) -> Path:
-        """Return an existing local checkpoint directory as a :class:`~pathlib.Path`.
+        """Return the model directory for :attr:`tool_class`.
 
-        Override this fixture for your model. It runs at test setup and may
-        depend on other fixtures, such as ``tmp_path``. The :meth:`tool` fixture
-        passes its string path to ``from_pretrained``.
+        The :meth:`tool` fixture passes this path to
+        :meth:`~nomad.fm_base_tool.TorchModuleTool.from_pretrained`.
 
-        For hosted models, :class:`nomad.hub.RepoSpec` resolves a supported
-        model source and downloads or reuses its cached directory::
+        .. tip::
 
-            return RepoSpec.parse("hf://organization/model@revision").pull()
+            Use :class:`~nomad.hub.RepoSpec` to fetch a published checkpoint.
+            See :ref:`test-a-published-model` for an example.
         """
-        raise NotImplementedError("Override the model_directory fixture")
 
     @pytest.fixture
-    def inputs(self) -> list[BaseModel]:
-        """Return a nonempty list of ``args_schema`` instances in a stable order.
+    @abstractmethod
+    def queries(self) -> list[Input] | tuple[list[Input], list[Output]]:
+        """Return a nonempty input list or an ``(inputs, expected_outputs)`` tuple.
 
-        Override with a simple fixture method taking only ``self``. Its
-        underlying function is also called during collection to count examples,
-        before other fixtures run. Avoid fixture dependencies, downloads, model
-        loading, and other side effects. Keep its results deterministic.
+        When supplying references, return one per input in the same order.
+
+        .. warning::
+
+            Pytest calls this fixture during collection. Accept only ``self``
+            and return examples in a stable order. Keep checkpoint setup in
+            :meth:`model_directory`.
         """
-        raise NotImplementedError("Override the inputs fixture")
 
-    @pytest.fixture
-    def outputs(self) -> list[BaseModel] | None:
-        """Optionally return one ``output_schema`` instance per input, in order.
-
-        This fixture runs at test setup and may depend on other fixtures.
-        Omit it or return ``None`` when reference predictions are unavailable;
-        observations then contain ``None`` references and skip value comparisons.
-        Pipeline, schema, and device checks still run.
-
-        For example, with two inputs and known model scores::
-
-            @pytest.fixture
-            def outputs(self):
-                return [MyModelOutput(score=0.25), MyModelOutput(score=0.75)]
-
-        Override :meth:`assert_output_equal` to customize comparisons.
-        """
-        return None
-
-    def _input_count(self) -> int:
-        function = inspect.unwrap(type(self).inputs)
+    def _collect_observations(self) -> tuple[list[Input], list[Output] | None]:
+        function = inspect.unwrap(type(self).queries)
         if list(inspect.signature(function).parameters) != ["self"]:
             raise pytest.UsageError(
-                "inputs must be a simple fixture method taking only self; "
-                "pytest needs its example count during collection"
+                "queries must be a simple fixture method taking only self; "
+                "pytest needs its examples during collection"
             )
-        examples = function(self)
-        if not isinstance(examples, list) or not examples:
-            raise pytest.UsageError("inputs must return a nonempty list")
-        return len(examples)
+        return _split_queries(function(self))
 
     def _batch_sizes(self) -> list[int]:
         if type(self.max_batch_size) is not int or self.max_batch_size < 1:
@@ -296,30 +262,20 @@ class TorchModuleToolTests:
                 sizes.append(size)
         return sizes
 
-    def _forward_modes(self) -> list[str]:
-        if not isinstance(self.forward_modes, list) or not self.forward_modes:
-            raise pytest.UsageError("forward_modes must be a nonempty list")
-        if any(
-            not isinstance(mode, str) or mode not in ("real", "mock")
-            for mode in self.forward_modes
-        ):
-            raise pytest.UsageError('forward_modes must contain only "real" or "mock"')
-        return list(dict.fromkeys(self.forward_modes))
-
     def pytest_generate_tests(self, metafunc: pytest.Metafunc) -> None:
-        """Parameterize observations, batch sizes, transfer devices, and forward modes.
+        """Parameterize observations, batch sizes, and transfer devices.
 
         Generate one :meth:`obs` case per input, one batch case per distinct
         resolved size, and CPU, meta, and up to two accelerator cases for
-        :meth:`device`. Tests using :meth:`mock_fm` run for each :attr:`forward_modes`
-        entry. Invalid example counts, batch sizes, or forward modes produce a
+        :meth:`device`. Invalid example counts or batch sizes produce a
         skipped placeholder so :meth:`test_configuration` can report the error.
         """
         if "obs" in metafunc.fixturenames:
             try:
+                inputs, _ = self._collect_observations()
                 parameters = [
                     pytest.param(index, id=f"obs-{index}")
-                    for index in range(self._input_count())
+                    for index in range(len(inputs))
                 ]
             except pytest.UsageError as error:
                 parameters = [self._invalid_configuration(error)]
@@ -335,20 +291,6 @@ class TorchModuleToolTests:
             metafunc.parametrize("_batch_indices", parameters, indirect=True)
         if "device" in metafunc.fixturenames:
             metafunc.parametrize("device", _test_devices(), indirect=True, ids=str)
-        if "forward_mode" in metafunc.fixturenames:
-            try:
-                parameters = [
-                    pytest.param(mode, id=f"forward-{mode}")
-                    for mode in self._forward_modes()
-                ]
-            except pytest.UsageError as error:
-                if metafunc.function.__name__ == "test_configuration":
-                    # Reference fixtures may depend on the mode. Give them a
-                    # valid setup value so this test can report invalid settings.
-                    parameters = [pytest.param("real", id="invalid-configuration")]
-                else:
-                    parameters = [self._invalid_configuration(error)]
-            metafunc.parametrize("forward_mode", parameters, indirect=True)
 
     @staticmethod
     def _invalid_configuration(error):
@@ -370,57 +312,58 @@ class TorchModuleToolTests:
 
     @pytest.fixture
     def device(self, request) -> torch.device:
-        """Target CPU, meta, or one of at most two available accelerators.
+        """Run each device test on CPU, on the meta device, and on up to two available accelerators.
 
-        CPU and meta cases always run; accelerator cases require available
-        hardware. The meta device checks placement without accelerator hardware,
-        but has no tensor data. Data-dependent operations may therefore skip
-        through :meth:`skip_meta_failures`. Meta tensors cannot simply be copied
-        back to CPU, so each case uses a fresh :meth:`tool`.
+        Use :meth:`handle_meta_errors` for operations that PyTorch's
+        :external+torch:doc:`meta device <meta>` does not support.
         """
         return request.param
 
     @pytest.fixture
-    def _observations(self, inputs, outputs):
-        assert isinstance(inputs, list) and inputs, "inputs must be a nonempty list"
-        if outputs is None:
-            outputs = [None] * len(inputs)
-        else:
-            assert isinstance(outputs, list), "outputs must be a list or None"
-            assert len(inputs) == len(outputs), "outputs must have one entry per input"
-        return list(zip(inputs, outputs, strict=True))
+    def _observations(self, queries):
+        return _split_queries(queries)
 
     @pytest.fixture
-    def obs(self, request, _observations) -> tuple[BaseModel, BaseModel | None]:
-        """Return a copied ``(input, expected_output)`` pair for every input.
+    def obs(self, request, _observations) -> tuple[Input, Output | None]:
+        """Return a copied ``(input, expected_output)`` pair for one example from :meth:`queries`.
 
-        Each pair is a separate test case. The reference is ``None`` when the
-        :meth:`outputs` fixture is omitted.
+        ``expected_output`` is ``None`` when the :meth:`queries` fixture returns only inputs.
         """
-        return deepcopy(_observations[request.param])
+        inputs, outputs = _observations
+        index = request.param
+        expected = outputs[index] if outputs is not None else None
+        return deepcopy((inputs[index], expected))
+
+    @pytest.fixture
+    def input(self, obs) -> Input:
+        """Return a single input defined by :meth:`queries` for the current test case."""
+        return obs[0]
 
     @pytest.fixture
     def _batch_indices(self, request, _observations):
-        return random.Random(request.param).choices(
-            range(len(_observations)), k=request.param
-        )
+        inputs, _ = _observations
+        return random.Random(request.param).choices(range(len(inputs)), k=request.param)
 
     @pytest.fixture
     def obs_batched(
         self, _observations, _batch_indices
-    ) -> tuple[list[BaseModel], list[BaseModel | None]]:
-        """Return paired ``(inputs, expected_outputs)`` lists for each batch size.
+    ) -> tuple[list[Input], list[Output] | None]:
+        """Return ``(inputs, expected_outputs)`` for each batch size.
 
         Sample randomly with replacement to fill each size in :attr:`batch_sizes`,
-        using a fixed seed for reproducibility. Repeated examples are independent
-        deep copies, so mutating one entry cannot affect another. References are
-        ``None`` when :meth:`outputs` is omitted.
+        using a fixed seed for reproducibility. Observations are deep copied, so
+        mutating one does not affect another.
+
+        ``expected_outputs`` is ``None`` when :meth:`queries` returns only inputs.
         """
-        pairs = [deepcopy(_observations[i]) for i in _batch_indices]
+        inputs, outputs = _observations
+        if outputs is None:
+            return [deepcopy(inputs[i]) for i in _batch_indices], None
+        pairs = [deepcopy((inputs[i], outputs[i])) for i in _batch_indices]
         return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
 
     @pytest.fixture
-    def input_batched(self, obs_batched) -> list[BaseModel]:
+    def input_batched(self, obs_batched) -> list[Input]:
         """Return the input list from :meth:`obs_batched` for each batch size."""
         return obs_batched[0]
 
@@ -439,104 +382,87 @@ class TorchModuleToolTests:
         return self.tool_class.from_pretrained(str(model_directory))
 
     def fm_forward(self, forward: Callable[..., Any], *args, **kwargs) -> Any:
-        """Run the model computation, forwarding to the original method by default.
+        """Mock the forward pass of the adapter's foundation model.
 
         Override this ordinary method to fake model outputs. ``forward`` is the
         original bound method, so you can call it without recursing into the mock.
         Remaining arguments are exactly those the adapter passes to the model::
 
-            forward_modes = ["real", "mock"]
-
             def fm_forward(self, forward, x):
                 return x.new_zeros((len(x), 1))
 
-        This example runs the inherited pipeline tests with both real inference
-        and zero-valued fake predictions. Match your model's return structure,
-        batch shape, and device. Reference :meth:`outputs` can depend on the
-        :meth:`forward_mode` fixture if predictions differ between modes.
+        Match your model's return structure, batch shape, and device.
 
-        Mocking computation still loads the model through :meth:`tool`. To avoid
-        loading expensive weights, supply a lightweight model through its loader.
+        .. tip::
+
+            Mocking computation still loads the model through :meth:`tool`. To avoid
+            loading expensive weights, supply a lightweight model through its loader.
         """
         return forward(*args, **kwargs)
 
     @pytest.fixture
-    def forward_mode(self, request) -> str:
-        """Return the current ``"real"`` or ``"mock"`` entry in :attr:`forward_modes`.
-
-        Tests requesting this fixture, directly or through another fixture such
-        as :meth:`mock_fm`, are parameterized by mode. Each case gets a fresh tool
-        and mock.
-        """
-        return request.param
-
-    @pytest.fixture
-    def mock_fm(self, tool, monkeypatch, forward_mode) -> Mock:
-        """Wrap the model method and expose its calls as a :class:`~unittest.mock.Mock`.
+    def mock_fm(self, tool, monkeypatch) -> Mock:
+        """Return the mocked forward method for this test's ``tool.fm``.
 
         Patch :attr:`fm_forward_method` on this test's model instance, retaining
-        parameters, buffers, device transfers, and PyTorch call hooks. ``"real"``
-        mode calls the original method directly; ``"mock"`` mode delegates to
-        :meth:`fm_forward`. Preprocessing and postprocessing remain active.
+        parameters, buffers, device transfers, and PyTorch call hooks. Calls go
+        through :meth:`fm_forward`, which invokes the original method by default.
 
-        Custom tests may inspect ``call_args``, use Mock assertions, or set
-        ``return_value`` / ``side_effect`` for a specific case. The fixture
-        restores the original method after the test::
+        Custom tests may inspect ``call_args``, use :class:`~unittest.mock.Mock`
+        assertions, or set ``return_value`` or ``side_effect`` for a specific
+        case. The fixture restores the original method after the test::
 
-            def test_score(self, tool, obs, mock_fm):
-                item, _ = obs
+            def test_score(self, tool, input, mock_fm):
                 mock_fm.return_value = torch.tensor([[0.25]])
-                assert tool(item).score == 0.25
+                assert tool(input).score == 0.25
                 mock_fm.assert_called()
-
-        The inherited pipeline tests check that the model was invoked without
-        constraining how many calls the adapter makes.
         """
         forward = getattr(tool.fm, self.fm_forward_method, None)
         assert callable(forward), (
             f"fm_forward_method must name a callable on tool.fm: "
             f"{self.fm_forward_method!r}"
         )
-        wrapped = (
-            forward if forward_mode == "real" else partial(self.fm_forward, forward)
+        mock = Mock(
+            name=f"fm.{self.fm_forward_method}", wraps=partial(self.fm_forward, forward)
         )
-        mock = Mock(name=f"fm.{self.fm_forward_method}", wraps=wrapped)
         monkeypatch.setattr(tool.fm, self.fm_forward_method, mock)
         return mock
 
-    def assert_output_equal(self, actual: BaseModel, expected: BaseModel) -> None:
-        """Compare reference predictions recursively through models and containers.
-
-        Use :func:`pytest.approx` for floats and ``torch.testing.assert_close`` for
-        tensors. Tensor values may match CPU references when the result is on
-        an allowed accelerator; device placement is checked separately.
-        Override this method for custom tolerances or stochastic predictions.
-        """
-        _assert_equal(actual, expected)
+    def assert_output(
+        self, input: Input, output: Output, expected_output: Output | None = None
+    ) -> None:
+        """Override to add checks for a single prediction. The default does nothing."""
+        pass
 
     @contextmanager
-    def skip_meta_failures(self, device: torch.device | None = None) -> Iterator[None]:
-        """Skip recognized unsupported meta operations; propagate other failures.
+    def handle_meta_errors(
+        self,
+        device: torch.device | None = None,
+        *,
+        action: _MetaErrorAction | None = None,
+    ) -> Iterator[None]:
+        """Handle recognized errors from unsupported meta operations.
 
-        Meta tensors have no values. Operations such as boolean indexing,
-        ``nonzero()``, scalar extraction with ``.item()``, or copying data to CPU
-        may raise unsupported-meta errors even for valid adapters. Only those
-        recognized errors become :func:`pytest.skip` calls; unrelated exceptions and device
-        assertion failures still fail.
+        With ``"skip"``, skip the test. With ``"ignore"``, suppress the exception
+        and continue after the context block. With ``"error"``, re-raise it.
+        Passing ``None`` uses :attr:`default_meta_error_action` (initially ``"skip"``).
 
-        Pass the target device to use the same context for every device. On CPU
-        or an accelerator, all exceptions propagate. With ``None`` (the default),
-        recognize meta limitations from the exception itself::
+        Pass the target device to limit error handling to tests running on the
+        meta device.
 
-            with self.skip_meta_failures(device):
+        Usage::
+
+            with self.handle_meta_errors(device):
                 model_inputs = tool.preprocess(input_batched)
-
-        This context does not move the tool or select its device.
         """
+        if action is None:
+            action = self.default_meta_error_action
+        if action not in get_args(_MetaErrorAction):
+            raise ValueError(f"Unknown meta error action: {action!r}")
         try:
             yield
         except RuntimeError as error:
-            if device is not None and device.type != "meta":
+            if action == "error" or (device is not None and device.type != "meta"):
                 raise
             message = str(error).lower()
             # PyTorch uses NotImplementedError for missing meta kernels and
@@ -549,71 +475,27 @@ class TorchModuleToolTests:
                     "register_meta function",
                 )
             )
-            if (
+            if not (
                 unsupported_meta
                 or message == "tensor.item() cannot be called on meta tensors"
             ):
+                raise
+            if action == "skip":
                 pytest.skip(f"Meta operation is unsupported: {error}")
-            raise
-
-    def assert_pipeline(self, tool, inputs, expected, mock_fm: Mock) -> None:
-        """Run a batch through the adapter and assert its inference contract.
-
-        Pass the :meth:`tool` and :meth:`mock_fm` fixtures, an input list, and
-        a paired reference list (use ``None`` entries when references are absent).
-        Check Pydantic schema types, tensor placement, that the model was invoked,
-        one output per input, and any supplied reference values. Tensor checks
-        permit ``tool.device`` or CPU.
-
-        This runs ``preprocess`` → ``_forward`` → ``postprocess`` under
-        ``torch.inference_mode()`` and :meth:`skip_meta_failures` with the tool's
-        device. Call history remains available on ``mock_fm``;
-        use ``reset_mock()`` before checking another pipeline in the same test.
-        """
-        allowed_devices = [tool.device, torch.device("cpu")]
-        assert issubclass(tool.args_schema, BaseModel)
-        assert issubclass(tool.output_schema, BaseModel)
-        for item in inputs:
-            assert isinstance(item, tool.args_schema), (
-                "Input does not match args_schema"
-            )
-        with torch.inference_mode(), self.skip_meta_failures(tool.device):
-            model_inputs = tool.preprocess(inputs)
-            assert_device(model_inputs, allowed_devices)
-            model_output = tool._forward(model_inputs)
-            assert_device(model_output, allowed_devices)
-            results = list(tool.postprocess(model_output))
-            mock_fm.assert_called()
-            assert len(results) == len(inputs), (
-                "postprocess must return one output per input"
-            )
-            for result, reference in zip(results, expected, strict=True):
-                assert isinstance(result, tool.output_schema), (
-                    "Output does not match output_schema"
-                )
-                assert_device(result, allowed_devices)
-                if reference is not None:
-                    assert isinstance(reference, tool.output_schema), (
-                        "Reference output does not match output_schema"
-                    )
-                    self.assert_output_equal(result, reference)
 
     def test_from_pretrained(self, tool):
         """Check that loading returns a ``TorchModuleTool`` of :attr:`tool_class`."""
+        assert is_torch_module_tool_instance(tool)
         assert isinstance(tool, TorchModuleTool)
         assert isinstance(tool, self.tool_class)
 
-    def test_configuration(self, model_directory, inputs, outputs):
+    def test_configuration(self, model_directory):
         """Report configuration problems together without loading the adapter.
 
         Validate the tool subclass, existing model directory, nonempty input
-        list, Pydantic example types, optional output pairing, ``inputs`` fixture
-        signature, batch settings, and forward modes. Pipeline tests subsequently
+        list, Pydantic example types, optional output pairing, ``queries`` fixture
+        signature, batch settings, and forward hook. Pipeline tests subsequently
         check the adapter's specific schema types and model method availability.
-
-        To check setup alone, run::
-
-            uv run --group test pytest test/test_model_tool.py -k test_configuration
         """
         errors = []
         tool_class = getattr(self, "tool_class", None)
@@ -621,7 +503,7 @@ class TorchModuleToolTests:
             tool_class, TorchModuleTool
         ):
             errors.append("tool_class must be a TorchModuleTool subclass")
-        for validate in (self._batch_sizes, self._input_count, self._forward_modes):
+        for validate in (self._batch_sizes, self._collect_observations):
             try:
                 validate()
             except pytest.UsageError as error:
@@ -630,22 +512,14 @@ class TorchModuleToolTests:
             errors.append("fm_forward_method must be a nonempty method name")
         if not callable(self.fm_forward):
             errors.append("fm_forward must be callable")
+        if self.default_meta_error_action not in get_args(_MetaErrorAction):
+            errors.append(
+                'default_meta_error_action must be "skip", "ignore", or "error"'
+            )
         if not isinstance(model_directory, Path):
             errors.append("model_directory must return a Path")
         elif not model_directory.is_dir():
             errors.append(f"Model directory does not exist: {model_directory}")
-        if not isinstance(inputs, list) or not inputs:
-            errors.append("inputs must be a nonempty list")
-        elif not all(isinstance(item, BaseModel) for item in inputs):
-            errors.append("inputs must contain Pydantic models")
-        if outputs is not None:
-            if not isinstance(outputs, list):
-                errors.append("outputs must be a list or None")
-            else:
-                if isinstance(inputs, list) and len(outputs) != len(inputs):
-                    errors.append("outputs must have one entry per input")
-                if not all(isinstance(item, BaseModel) for item in outputs):
-                    errors.append("outputs must contain Pydantic models")
         assert not errors, "Invalid test suite configuration:\n- " + "\n- ".join(errors)
 
     def test_from_pretrained_multiple_times(self, tool, model_directory):
@@ -662,27 +536,34 @@ class TorchModuleToolTests:
         """Move the model and check parameters, buffers, and preprocessed tensors.
 
         Each tensor must be on :meth:`device` or CPU. Recognized unsupported-meta
-        preprocessing operations skip via :meth:`skip_meta_failures`.
+        preprocessing operations follow :meth:`handle_meta_errors`.
         """
         tool.fm = tool.fm.to(device)
         tool.device = device
         allowed_devices = [device, torch.device("cpu")]
-        assert_device(
-            (list(tool.fm.parameters()), list(tool.fm.buffers())), allowed_devices
-        )
-        with torch.inference_mode(), self.skip_meta_failures(device):
+        assert_device(tool, allowed_devices)
+        with torch.inference_mode(), self.handle_meta_errors(device):
             model_inputs = tool.preprocess(input_batched)
-        assert_device(model_inputs, allowed_devices)
+            assert_device(model_inputs, allowed_devices)
 
     def test_pipeline(self, tool, obs, mock_fm):
-        """Check the pipeline, schema types, placement, and reference for each input."""
+        """Check the pipeline, schema types, and device placement for each input."""
         item, expected = obs
-        self.assert_pipeline(tool, [item], [expected], mock_fm)
+        with self.handle_meta_errors(tool.device):
+            assert_pipeline(
+                tool,
+                [item],
+                [expected] if expected is not None else None,
+                self.assert_output,
+            )
+            mock_fm.assert_called()
 
     def test_pipeline_batched(self, tool, obs_batched, mock_fm):
         """Check the pipeline and paired results for each configured batch size."""
         inputs, expected = obs_batched
-        self.assert_pipeline(tool, inputs, expected, mock_fm)
+        with self.handle_meta_errors(tool.device):
+            assert_pipeline(tool, inputs, expected, self.assert_output)
+            mock_fm.assert_called()
 
     def test_fm_transfer(self, tool, device):
         """Check all tensors in the adapter after moving its model.
@@ -698,15 +579,17 @@ class TorchModuleToolTests:
     def test_inference_transfer(self, tool, obs_batched, device, mock_fm):
         """Check the inference pipeline after moving to the selected device.
 
-        Run ``preprocess`` → ``_forward`` → ``postprocess`` and check schema types,
-        result counts, and optional reference values. Tensors in model inputs,
+        Run ``preprocess`` → ``_forward`` → ``postprocess`` and check schema types
+        and result counts. Tensors in model inputs,
         intermediate outputs, and final results may be on ``tool.device`` or CPU.
-        Recognized meta limitations skip via :meth:`skip_meta_failures`.
+        Recognized meta limitations follow :attr:`default_meta_error_action`.
         """
         tool.fm = tool.fm.to(device)
         tool.device = device
         inputs, expected = obs_batched
-        self.assert_pipeline(tool, inputs, expected, mock_fm)
+        with self.handle_meta_errors(device):
+            assert_pipeline(tool, inputs, expected, self.assert_output)
+            mock_fm.assert_called()
 
 
-__all__ = ["TorchModuleToolTests", "assert_device", "tensors"]
+__all__ = ["TorchModuleToolTests", "assert_device", "assert_pipeline", "tensors"]

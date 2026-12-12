@@ -24,10 +24,6 @@ class TestDiffUnet2(TorchModuleToolTests):
     tool_class = diffunet2.DiffUnet2
     max_batch_size = 3
     fm_forward_method = "predict_batch"
-    forward_modes = ["real", "mock"]
-
-    def fm_forward(self, forward, densities, **kwargs):
-        return [density + 1 for density in densities]
 
     @pytest.fixture
     def model_directory(self, tmp_path, monkeypatch) -> Path:
@@ -44,8 +40,9 @@ class TestDiffUnet2(TorchModuleToolTests):
         return tmp_path
 
     @pytest.fixture
-    def inputs(self) -> list[AutoRegressiveInput]:
-        return [
+    def queries(self) -> tuple[list[AutoRegressiveInput], list[WellFormat]]:
+        examples = [(1.0, 0.0), (2.0, 2.0)]
+        inputs = [
             AutoRegressiveInput(
                 duration=duration,
                 initial_state=WellFormat(
@@ -56,12 +53,10 @@ class TestDiffUnet2(TorchModuleToolTests):
                     t0_fields={"av_density": torch.full((1, 2, 3), density)},
                 ),
             )
-            for duration, density in ((1.0, 0.0), (2.0, 2.0))
+            for duration, density in examples
         ]
 
-    @pytest.fixture
-    def outputs(self) -> list[WellFormat]:
-        return [
+        outputs = [
             WellFormat(
                 dataset_name="tiny-diffusion",
                 grid_type="cartesian",
@@ -73,5 +68,15 @@ class TestDiffUnet2(TorchModuleToolTests):
                     )
                 },
             )
-            for duration, density in ((1.0, 0.0), (2.0, 2.0))
+            for duration, density in examples
         ]
+        return inputs, outputs
+
+    def assert_output(self, input, output, expected_output=None):
+        if expected_output is not None:
+            assert output.model_dump(
+                exclude={"t0_fields"}
+            ) == expected_output.model_dump(exclude={"t0_fields"})
+            torch.testing.assert_close(
+                output.t0_fields, expected_output.t0_fields, check_device=False
+            )

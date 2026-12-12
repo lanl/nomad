@@ -1,7 +1,5 @@
 """Create local checkpoints used by the testing guide."""
 
-import json
-
 import pytest
 import torch
 from example_model import ScoreModel
@@ -14,8 +12,4 @@ def model_directories(tmp_path_factory):
         directory = root / name
         directory.mkdir()
         torch.save(ScoreModel(scale).state_dict(), directory / "weights.pt")
-        references = [{"score": 0.25 * scale}, {"score": 0.75 * scale}]
-        (directory / "expected.json").write_text(
-            json.dumps(references), encoding="utf-8"
-        )
     return root
