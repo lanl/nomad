@@ -247,9 +247,9 @@ uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestCheck
 :::
 
 
-If {py:meth}`TorchModuleToolTests.queries` returns both `inputs` and `outputs`,
-we can additionally check that our model's outputs matched the
-`expected_output`:
+When {py:meth}`~nomad.testing.TorchModuleToolTests.queries` returns reference outputs,
+{py:meth}`~nomad.testing.TorchModuleToolTests.assert_output` can compare each prediction
+with its reference.
 
 ```{literalinclude} ../examples/mnist/test_mnist_examples.py
 :language: python
