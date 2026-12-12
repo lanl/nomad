@@ -1,245 +1,419 @@
+---
+card:
+  title: Testing Adapters
+  image: /_static/start-here/testing.svg
+  alt: An adapter chip connected to three passing test checkmarks.
+  subtitle: Testing Guide for Nomad Adapters
+  description: Test your {py:class}`~nomad.fm_base_tool.TorchModuleTool` with pytest and {py:class}`~nomad.testing.TorchModuleToolTests`.
+---
+
 # Testing Adapters
 
-Use {py:class}`nomad.testing.TorchModuleToolTests` to test an adapter locally,
-then add checks specific to your model. This page builds on the
-[minimal suite](model-builder.md#test-your-adapter); the
-{doc}`Testing Reference <../reference/api-testing>` documents every fixture,
-helper, and inherited check.
+Instances of {py:class}`TorchModuleTool <nomad.fm_base_tool.TorchModuleTool>`
+are expected to conform to the {doc}`Adapter Specification
+</deployments/deployment-spec>`. To assist in this, Nomad provides
+{py:class}`~nomad.testing.TorchModuleToolTests`, an extensible [pytest test
+class](https://docs.pytest.org/en/stable/getting-started.html#group-multiple-tests-in-a-class)
+for validating the behavior of an adapter. This guide uses
+{py:class}`~nomad.testing.TorchModuleToolTests` to validate an adapter for an
+{repo_file}`MNIST classifier <docs/examples/mnist/model.py>`.
 
-## Shared setup
+## Prerequisites
 
-The examples use a small {repo_file}`adapter <container/demo/test/examples/example_model.py>`
-that accepts a `molecule` string and returns a numeric `score`. Its
-{repo_file}`model_directories fixture <container/demo/test/examples/conftest.py>` creates
-two local checkpoints with known predictions. For your model, import your
-adapter and return its checkpoint path from `model_directory`.
+Before starting, make sure you have {external+pytest:ref}`installed pytest <installation>`
+and can do the following:
 
-`ModelToolTests` is deliberately not `Test`-prefixed;
-{external+pytest:ref}`pytest collects <python test discovery>` its concrete
-`Test...` subclasses.
+1. Add a {external+pytest:ref}`new test <simpletest>` to a pytest test suite.
+2. Run a {external+pytest:ref}`test suite with pytest <usage>`.
+3. Run commands in your project environment with {uv}`uv run <concepts/projects/run/>`.
+4. [Clone](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) the [Nomad repository](https://github.com/lanl/nomad) to your machine.
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
-:language: python
-:start-at: import json
-:end-before: class TestPredictionChecks
+## Testing an Adapter
+
+### Minimal Test Suite
+
+The following is a minimal pytest module for a Nomad adapter.
+
+```python
+from pathlib import Path
+
+import pytest
+
+from my_pkg.mcp import MyModelInput, MyModelTool
+from nomad.testing import TorchModuleToolTests
+
+
+class TestMyModelTool(TorchModuleToolTests):
+    # tool_class is the adapter class to be tested
+    tool_class = MyModelTool
+
+    @pytest.fixture
+    def model_directory(self) -> Path:
+        # This should return a `Path` pointing to a model directory for your
+        # adapter this will be used to instantiate your adapter using
+        # MyModelTool.from_pretrained(model_directory)
+        return Path(__file__).parent / "models" / "my-model-v1"
+
+    @pytest.fixture
+    def queries(self) -> list[MyModelInput]:
+        # A list of inputs for your adapter
+        # These will be used to construct batched inputs of varying sizes
+        return [MyModelInput(molecule="C"), MyModelInput(molecule="CC")]
 ```
 
-The `inputs` fixture must be deterministic, nonempty, and take only `self`; it
-also runs during collection. `model_directory` and `outputs` run at test setup
-and may depend on other fixtures. Batches sample with replacement, so they can
-be larger than the example list.
+```{warning}
+Pytest calls {py:meth}`~nomad.testing.TorchModuleToolTests.queries` during collection.
+Give it only `self` and return examples in a stable order. Keep checkpoint setup in
+{py:meth}`~nomad.testing.TorchModuleToolTests.model_directory`.
+```
 
-Run these [pytest](https://docs.pytest.org) examples from the repository root:
+### A Test Suite for an MNIST Adapter
+
+The adapter in {repo_file}`adapter.py <docs/examples/mnist/adapter.py>` classifies images of
+handwritten digits. The model takes batches of 28 × 28 grayscale images and
+returns ten logits per image, one for each possible digit. The adapter accepts
+each image as a `DigitInput` and returns a `Digit` with the predicted digit
+and its full list of logits.
+
+`DigitInput.image` uses {py:data}`~nomad.well_format.Tensor` to serialize the
+image as a base64-encoded string for the JSON arguments of an
+{mcp}`MCP tool call <specification/2025-11-25/server/tools#calling-tools>`.
+Since each prediction has only ten logits, `Digit.logits` uses a Python list of floats.
+
+The {repo_file}`basic test suite <docs/examples/mnist/test_mnist_adapter.py>`
+passes randomly generated images through the adapter and checks that each
+predicted digit is between 0 and 9 and that each output has ten logits.
+These checks apply even to a randomly initialized model. Evaluating classification
+accuracy would require labeled images.
+
+:::{dropdown} PyTorch Model
+
+```{literalinclude} ../examples/mnist/model.py
+:language: python
+:pyobject: ClassifyDigit
+```
+:::
+
+:::{dropdown} Nomad Adapter
+
+```{literalinclude} ../examples/mnist/adapter.py
+:language: python
+```
+:::
+
+:::{dropdown} Test Suite using TorchModuleToolTests
+
+```{literalinclude} ../examples/mnist/test_mnist_adapter.py
+:language: python
+```
+:::
+
+:::{dropdown} Try this example
 
 ```bash
-uv run --directory container/demo --group test pytest test/examples
+uv run --group test pytest docs/examples/mnist/test_mnist_adapter.py
 ```
+:::
 
-## Add a custom test
+## Extending TorchModuleToolTests
 
-Use the inherited `tool` fixture to load a fresh adapter and `input_batched` to
-run a check for each configured batch size. Request `mock_fm` to record model
-calls; its default behavior runs the original forward method.
+The [built-in test cases](#built-in-test-cases) can be extended by adding
+{external+pytest:ref}`test methods <python test discovery>` to the class from
+the [minimal test suite](#minimal-test-suite). Use
+{py:meth}`~nomad.testing.TorchModuleToolTests.input` for a single input or
+{py:meth}`~nomad.testing.TorchModuleToolTests.obs` for an `(input, expected_output)`
+pair. The expected output is `None` when
+{py:meth}`~nomad.testing.TorchModuleToolTests.queries` supplies only inputs.
+
+The runnable examples use the
+{repo_file}`demo adapter <container/demo/test/examples/example_model.py>` and the
+{repo_file}`model_directories fixture <container/demo/test/examples/conftest.py>`,
+which creates the local checkpoints.
 
 ```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
 :pyobject: TestPredictionChecks
 ```
 
-The adapter may invoke the model several times for a batch. Call recording does
-not impose a fixed call count.
+### Built-in Test Cases
 
-## Mock the forward pass
+{py:class}`~nomad.testing.TorchModuleToolTests` evaluates an adapter by running the following test
+cases:
 
-Override {py:meth}`fm_forward <nomad.testing.TorchModuleToolTests.fm_forward>`
-with a function that returns your model's raw output. Its first argument is the
-original bound method, which you can call to delegate part or all of the work.
-
-This example assumes the adapter calls `self.fm(model_inputs)`, where
-`model_inputs["input_ids"]` has shape `(batch, tokens)`, and expects a floating
-tensor of shape `(batch, 1)`. Adapt the signature and output structure to your
-model.
-
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
-:language: python
-:pyobject: TestFakePredictions
+```{method-summary} nomad.testing.TorchModuleToolTests
+    :match: test_*
+    :header: Test, Description
 ```
 
-Inherited pipeline tests use this fake through `mock_fm`; preprocessing and
-postprocessing still run. The default `forward_modes = ["mock"]` uses the hook,
-which delegates to the original method unless you override it. For adapters that
-call another method, set `fm_forward_method = "predict_batch"`, for example.
-The fake should preserve the expected batch shape and device.
+### Built-in Fixtures
 
-Mocking computation still loads the checkpoint. For examples that also replace
-the loader with a small local model, see
-{repo_file}`the MIST suite <container/demo/test/test_mist.py>` and
-{repo_file}`the DiffUnet2 suite <container/demo/test/test_diffunet2.py>`.
+{py:class}`~nomad.testing.TorchModuleToolTests` provides several
+{external+pytest:ref}`fixtures <fixtures>` for parametrizing added tests.
+See the pytest guide to {external+pytest:ref}`parametrizing fixtures <fixture-parametrize>`
+for details.
 
-## Run with and without mocked computation
 
-Set `forward_modes` to run tests using `mock_fm` against both implementations.
-In `"real"` mode, the recorder calls the original model method directly; in
-`"mock"` mode, it calls your `fm_forward` override.
+```{method-summary} nomad.testing.TorchModuleToolTests
+    :decorator: pytest.fixture
+    :header: Fixture, Description
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
-:language: python
-:pyobject: TestForwardModes
 ```
 
-`obs` supplies one `(input, expected_output)` pair per example. The first test
-runs for each input and mode, and inspects the most recent model call. The
-second requests no `mock_fm`, so it runs the original model without wrapping
-its forward method. Only tests depending on `forward_mode` are repeated by mode.
+### Built-in Assertions
 
-For a fake needed in only one custom test, configure the recorder directly:
+Use {py:func}`~nomad.testing.assert_pipeline` to check schemas, tensor devices,
+and output counts. Use {py:func}`~nomad.testing.assert_device` to check tensor
+placement directly. Override {py:meth}`~nomad.testing.TorchModuleToolTests.assert_output`
+to add checks specific to your adapter.
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
-:language: python
-:pyobject: TestOneOffFake
+```{eval-rst}
+.. py:currentmodule:: nomad.testing
+.. autosummary::
+    :signatures: none
+
+    assert_pipeline
+    assert_device
+    TorchModuleToolTests.assert_output
 ```
 
-Use `mock_fm.side_effect` instead when the result depends on the call arguments.
-To select only cases labelled with the real mode:
+### Viewing the Test Suite
+
+{py:class}`~nomad.testing.TorchModuleToolTests` uses [fixtures](#built-in-fixtures)
+to parametrize its [built-in test cases](#built-in-test-cases), so one test method
+can produce several collected tests.
+
+Use pytest’s {external+pytest:option}`--collect-only` with the
+{external+pytest:ref}`node ID of a test class <select-tests>` to list its tests.
+Add {external+pytest:option}`-q` to show one test ID per line.
+
+:::{dropdown} Try this example
+
+From the Nomad repository root, this command lists the cases for `TestHostedMistModel` in
+{repo_file}`test_mist_hosted.py <container/demo/test/test_mist_hosted.py>`.
+
+```shell
+uv run --directory container/demo --group test pytest --collect-only -q \
+    test/test_mist_hosted.py::TestHostedMistModel
+```
+:::
+
+## Examples
+
+The {repo_file}`MNIST example tests <docs/examples/mnist/test_mnist_examples.py>`
+show how to customize {py:class}`~nomad.testing.TorchModuleToolTests` with pytest.
+
+### Disable a Built-in Test
+
+Set an inherited test method to `None` in your adapter's test class to omit it
+from pytest collection. For example, if your runner has memory for only one copy
+of the model, disable the {py:meth}`repeated-loading test
+<nomad.testing.TorchModuleToolTests.test_from_pretrained_multiple_times>`.
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
+:language: python
+:pyobject: TestWithoutRepeatedLoading
+```
+
+:::{dropdown} Try this example
+
+List the loading tests for this class. Pytest collects only `test_from_pretrained`.
 
 ```bash
-uv run --directory container/demo --group test pytest test/examples \
-    -k 'TestForwardModes and forward-real'
+uv run --group test pytest --collect-only -q docs/examples/mnist/test_mnist_examples.py::TestWithoutRepeatedLoading -k test_from_pretrained
+```
+:::
+
+### Check Adapter Outputs
+
+{py:class}`~nomad.testing.TorchModuleToolTests` calls
+{py:meth}`~nomad.testing.TorchModuleToolTests.assert_output` for each prediction.
+By default, the hook does nothing. Override it to check prediction values.
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
+:language: python
+:pyobject: TestCheckOutputs
 ```
 
-## Check inputs and reference outputs
+```{tip}
+Avoid testing for the *quality* or *accuracy* of the output, as that's a function of the model and not the adapter.
+Instead, focus on invariants: what is true about the output even for a randomly initialized model.
+```
 
-Return an `outputs` list in the same order as `inputs` to enable inherited
-prediction comparisons. Replace these illustrative scores with known results
-from your checkpoint.
+:::{dropdown} Try this example
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
+```bash
+uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestCheckOutputs
+```
+:::
+
+
+If {py:meth}`TorchModuleToolTests.queries` returns both `inputs` and `outputs`,
+we can additionally check that our model's outputs matched the
+`expected_output`:
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
 :language: python
 :pyobject: TestReferencePredictions
 ```
 
-{py:meth}`assert_pipeline <nomad.testing.TorchModuleToolTests.assert_pipeline>`
-checks input and output schema types, tensor devices, output count, reference
-values, and that the model was invoked. It also handles recognized meta errors.
-If you omit `outputs`, value comparisons are omitted and the other checks still
-run. When real and fake predictions differ, `outputs` can depend on the
-`forward_mode` fixture to provide the appropriate references.
-
-To use model-specific tolerances, override the comparison method with
-{py:func}`pytest.approx`:
-
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
-:language: python
-:pyobject: TestPredictionTolerance
+```{warning}
+Remember, if the {py:meth}`torch.nn.Module.forward` has been mocked,
+`output` will be the result using the {py:meth}`mocked forward pass
+<TorchModuleToolTests.fm_forward>`.
 ```
 
-## Test more than one model directory
 
-{external+pytest:ref}`Parameterize <fixture-parametrize>` `model_directory` with
-{py:func}`pytest.fixture`. The inherited model tests run for
-each checkpoint, combined with their input, batch, device, and forward-mode
-parameters. This example also reads a separate reference file per checkpoint:
+:::{dropdown} Try this example
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
+```bash
+uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestReferencePredictions
+```
+:::
+
+### Test More Than One Model Directory
+
+{external+pytest:ref}`Parameterize <fixture-parametrize>` {py:meth}`~nomad.testing.TorchModuleToolTests.model_directory` with
+{py:func}`pytest.fixture` to run the test suite against multiple models.
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
 :language: python
 :pyobject: TestMultipleCheckpoints
 ```
 
-Each `expected.json` contains one output per shared input, in order:
+:::{dropdown} Try this example
 
-```json
-[{"score": 0.25}, {"score": 0.75}]
-```
-
-Keep `inputs` independent of fixtures. Use separate test subclasses when models
-need different input schemas or example sets. To diagnose suite configuration
-without loading the adapters:
+From the Nomad repository root, check the suite configuration without loading the adapters.
 
 ```bash
-uv run --directory container/demo --group test pytest test/examples -k test_configuration
+uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestMultipleCheckpoints::test_configuration
 ```
+:::
 
-## Fetch a hosted model
+(test-a-published-model)=
+### Test a Published Model
 
-Use {py:class}`nomad.hub.RepoSpec` in `model_directory` to download a checkpoint
-or reuse its cache. `RepoSpec.parse(spec).pull()` returns a `Path` for any
-[supported model source](../reference/api-hub.md), including Hugging Face, Git,
-ORAS, and local directories.
+Pass a {doc}`supported model source </reference/api-hub>` to
+{py:meth}`RepoSpec.parse <nomad.hub.RepoSpec.parse>`, then call
+{py:meth}`pull <nomad.hub.RepoSpec.pull>` to get the local {py:class}`~pathlib.Path`.
+Nomad caches remote sources such as Hugging Face, Git LFS, and ORAS, and also
+accepts local directories.
 
-This example pairs the demo's
-{repo_file}`MIST adapter <container/demo/src/nomad_demo/mist.py>` with the
-[MIST ESOL checkpoint](https://huggingface.co/mist-models/mist-28M-kcwb9le5-esol)
-for aqueous solubility. The revision pins the weights and model code; choose
-another compatible checkpoint from [mist-models](https://huggingface.co/mist-models)
-by changing the source. A session-scoped fixture resolves the checkpoint once
-per test session while the inherited `tool` fixture loads a fresh adapter for
-each test.
+The example below loads the [MIST-28M ESOL checkpoint](https://huggingface.co/mist-models/mist-28M-kcwb9le5-esol).
+The published version of [test_mist_hosted.py][published-mist-test] pins the checkpoint to a specific revision.
 
-```{literalinclude} ../../container/demo/examples/test_mist_hosted.py
+[published-mist-test]: https://github.com/lanl/nomad/blob/6fb11947698e34e2e319c517d78d4ef68fe7d7f4/container/demo/examples/test_mist_hosted.py
+
+```{literalinclude} ../../container/demo/test/test_mist_hosted.py
 :language: python
-:start-at: import math
+:pyobject: TestHostedMistModel
 ```
 
-Run it from the repository root in the demo environment, which includes MIST's
-dependencies. The first run downloads the checkpoint:
+:::{dropdown} Try this example
+
+Run this command from the repository root.
 
 ```bash
-uv run --directory container/demo --group test pytest examples/test_mist_hosted.py
+uv run --directory container/demo --group test pytest test/test_mist_hosted.py
 ```
+:::
 
-To test several hosted checkpoints, parameterize `model_directory` as above
-and return `RepoSpec.parse(request.param).pull()` for each source string.
+### Handle Meta Device Limitations
 
-## Add device-aware preprocessing checks
+{py:class}`~nomad.testing.TorchModuleToolTests` uses {external+torch:doc}`meta devices <meta>`
+to check tensor placement when the suite changes
+{py:attr}`tool.device <nomad.fm_base_tool.TorchModuleTool.device>`.
+Operations that need tensor values can raise errors on {external+torch:doc}`meta devices <meta>`.
+The {py:meth}`~nomad.testing.TorchModuleToolTests.handle_meta_errors`
+{external+python:ref}`context manager <typecontextmanager>` by default marks the test as
+{external+pytest:py:func}`skipped <pytest.skip>` when it recognizes an unsupported meta operation.
 
-The `device` fixture covers CPU, meta, and up to two available accelerators.
-Move the model and update `tool.device` before checking preprocessing:
+Set {py:attr}`~nomad.testing.TorchModuleToolTests.default_meta_error_action` on the
+test class to choose a suite-wide action. Pass `action="ignore"` to resume after
+the block or `action="error"` to re-raise the exception. Passing `None` uses the
+class setting, which defaults to `"skip"`.
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
 :language: python
-:pyobject: TestPreprocessing
+:pyobject: TestMetaDevice
 ```
 
-{py:meth}`skip_meta_failures <nomad.testing.TorchModuleToolTests.skip_meta_failures>`
-skips recognized operations that require data unavailable on meta tensors. With
-a CPU or accelerator device, errors propagate normally. Use
-{py:func}`nomad.testing.tensors` to inspect individual tensors in nested objects.
+Pass `device` to {py:meth}`~nomad.testing.TorchModuleToolTests.handle_meta_errors`
+to limit error handling to tests running on the meta device. If you omit it,
+the context manager identifies meta errors by their exception type and message.
 
-## Save prediction plots and HDF5 files
+The suite runs device tests on CPU, on the meta device, and on up to two
+available accelerators. If the model uses an unsupported meta operation, you
+can let the affected meta cases skip. CPU and accelerator cases still run.
+If the operation is in the forward pass, you can also override
+{py:meth}`~nomad.testing.TorchModuleToolTests.fm_forward` to mock it.
 
-Add the plotting and file-writing libraries to your test dependencies:
+:::{dropdown} Try this example
 
 ```bash
-uv add --group test matplotlib h5py
+uv run --group test pytest -rs docs/examples/mnist/test_mnist_examples.py::TestMetaDevice::test_pixel_range
 ```
+:::
 
-Use {external+pytest:ref}`tmp_path <tmp_path>` for a separate directory per test
-case, including parameterized cases and parallel workers. This example saves
-real predictions as both a PNG
-plot and an HDF5 file containing the scores, inputs, and test metadata. The Agg
-canvas renders without a display.
+### Mock the Forward Pass
 
-```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
+A {external+python:doc}`mock <library/unittest.mock>` stands in for another object
+during a test. For example, it can give a slow or stochastic forward pass a
+predictable result. See Python’s {external+python:doc}`mock examples
+<library/unittest.mock-examples>` for an introduction.
+
+The built-in pipeline tests use {py:meth}`~nomad.testing.TorchModuleToolTests.mock_fm`
+to wrap the model’s {py:meth}`torch.nn.Module.forward` method. By default, the
+mock calls the original method. Override
+{py:meth}`~nomad.testing.TorchModuleToolTests.fm_forward` to supply a result.
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
 :language: python
-:pyobject: TestPredictionArtifacts
+:pyobject: TestWithMockForward
+:end-before: def test_predicts_seven
+```
+```{warning}
+A bad mock can make a broken adapter pass. Match the real forward pass’s
+return structure, batch shape, and device so the test exercises the same
+postprocessing as the real model.
 ```
 
-Choose a dedicated temporary base directory to find the files after the run:
+:::{dropdown} Try this example
+
+From the Nomad repository root, run the suite with the custom forward pass.
 
 ```bash
-uv run --directory container/demo --group test pytest test/examples \
-    -k test_save_predictions --basetemp=.pytest-artifacts
+uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestWithMockForward
+```
+:::
+
+### Adding Tests with a Mocked Forward
+
+To add a test using the mocked forward pass, include the {py:meth}`~nomad.testing.TorchModuleToolTests.mock_fm` fixture as a test argument:
+
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
+:language: python
+:pyobject: TestWithMockForward.test_predicts_seven
 ```
 
-The {external+pytest:ref}`pytest temporary-directory rules <tmp_path handling>`
-clear the chosen `--basetemp` directory at the next run. Collect the
-files below `container/demo/.pytest-artifacts/` as CI artifacts if you want to
-retain them.
-HDF5 stores the numeric data; the PNG is the rendered plot.
+Tests that do not include the {py:meth}`~nomad.testing.TorchModuleToolTests.mock_fm` fixture will run without the mock applied:
 
-For adapters that return {py:class}`nomad.well_format.WellFormat`, save the full
-scientific fields with `prediction.to_file(tmp_path / "prediction.h5")` instead
-of assembling datasets by hand. See
-{py:meth}`WellFormat.to_file <nomad.well_format.WellFormat.to_file>` and
-{py:meth}`WellFormat.from_file <nomad.well_format.WellFormat.from_file>` for the
-HDF5 write/read API.
+```{literalinclude} ../examples/mnist/test_mnist_examples.py
+:language: python
+:pyobject: TestWithMockForward.test_predicts_unmocked
+```
+
+:::{dropdown} Try this example
+
+From the Nomad repository root, run both tests.
+
+```bash
+uv run --group test pytest docs/examples/mnist/test_mnist_examples.py::TestWithMockForward -k test_predicts
+```
+:::
+
+## Other Resources
+
+- {external+pytest:doc}`Asserting behavior <how-to/assert>`
+- {external+pytest:doc}`Good Integration Practices <explanation/goodpractices>`
+- [Parallel Testing with pytest-xdist](https://pytest-xdist.readthedocs.io/en/stable/)
+- {external+torch:doc}`PyTorch Testing Helper <testing>`

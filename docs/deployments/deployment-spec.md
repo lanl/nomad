@@ -1,6 +1,7 @@
-# Deployment Specification
+# Nomad Adapter Specification
 
-This page provides detailed requirements for deploying SciFMs with Nomad.
+This page codifies the expected behavior of a Nomad Adapter, an instance of
+{py:class}`TorchModuleTool <nomad.fm_base_tool.TorchModuleTool>`.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
 "SHOULD NOT", "RECOMMENDED",  "MAY", and "OPTIONAL" in this document are to be

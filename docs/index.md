@@ -24,7 +24,6 @@ SciFMs easier to package, deploy, and integrate into real agent workflows.
 ```{page-cards}
 /guides/getting-started
 /guides/model-builder
-/guides/testing
 /deployments/guide
 /guides/developer
 ```
