@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import random
 from abc import ABC, abstractmethod
@@ -488,6 +489,11 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
         assert is_torch_module_tool_instance(tool)
         assert isinstance(tool, TorchModuleTool)
         assert isinstance(tool, self.tool_class)
+
+    def test_json_schemas(self, tool):
+        """Check that `args_schema` and `output_schema` for the tool can be published as JSON"""
+        json.dumps(tool.args_schema.model_json_schema())
+        json.dumps(tool.output_schema.model_json_schema())
 
     def test_configuration(self, model_directory):
         """Report configuration problems together without loading the adapter.

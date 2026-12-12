@@ -7,7 +7,7 @@ from unittest.mock import Mock, call
 
 import pytest
 import torch
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import BaseModel, ConfigDict, PrivateAttr, PydanticInvalidForJsonSchema
 
 from nomad import fm_base_tool
 from nomad.fm_base_tool import TorchModuleTool, default_device
@@ -180,6 +180,17 @@ def mock_fm(adapter, monkeypatch):
     mock = Mock(wraps=adapter.fm.forward)
     monkeypatch.setattr(adapter.fm, "forward", mock)
     return mock
+
+
+@pytest.mark.parametrize("schema_attr", ["args_schema", "output_schema"])
+def test_rejects_unpublishable_schema(adapter, schema_attr):
+    class RawTensorSchema(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        value: torch.Tensor
+
+    setattr(adapter, schema_attr, RawTensorSchema)
+    with pytest.raises(PydanticInvalidForJsonSchema):
+        AdapterExamples().test_json_schemas(adapter)
 
 
 def test_rejects_wrong_input_type(adapter, mock_fm):

@@ -198,8 +198,8 @@ class MyModelTool(
         torch.Tensor,
     ]
 ):
-    args_schema = MyModelInput
-    output_schema = MyModelOutput
+    args_schema: type[MyModelInput] = MyModelInput
+    output_schema: type[MyModelOutput] = MyModelOutput
 
     @classmethod
     def from_pretrained(cls, name_or_path: str, **kwargs):
@@ -463,12 +463,12 @@ Create a {doc}`server configuration </reference/api-config>` named `nomad.yml` w
 ```yaml
 
 fmod_models:
-  - model_class: my_pkg.mcp.MyTorchTool
+  - model_class: my_pkg.mcp.MyModelTool
     name_or_path: my-org/my-model
     env: my-pkg>=1.2
     tool_name: my-model
     batch_size: 16
-# - model_class: my_package.models.MyTorchTool
+# - model_class: my_pkg.mcp.MyModelTool
 #   [...]
 #   Additional model can be defined iff desired
 ```
@@ -625,7 +625,7 @@ Python name `my_model`.
 
 ```python
 from mcp_tools import nomad
-from my_package.models import MyModelOutput
+from my_pkg.mcp import MyModelOutput
 
 # Display the methods defined by the server.
 print(nomad.__dict__)
@@ -684,7 +684,7 @@ import sys
 
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
-from my_package.models import MyModelOutput
+from my_pkg.mcp import MyModelOutput
 
 
 async def main():
