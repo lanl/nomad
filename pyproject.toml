@@ -85,7 +85,7 @@ docs = [
 nomad = "nomad.__main__:main"
 
 [tool.pytest.ini_options]
-testpaths = ["test"]
+testpaths = ["test", "docs/examples/mnist"]
 asyncio_mode = "auto"
 markers = [
     "asyncio: tests requiring asyncio",

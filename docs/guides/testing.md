@@ -69,7 +69,7 @@ Give it only `self` and return examples in a stable order. Keep checkpoint setup
 
 ### A Test Suite for an MNIST Adapter
 
-The adapter in {repo_file}`adapter.py <docs/examples/mnist/adapter.py>` classifies images of
+The {repo_file}`MNIST adapter <docs/examples/mnist/adapter.py>` classifies images of
 handwritten digits. The model takes batches of 28 × 28 grayscale images and
 returns ten logits per image, one for each possible digit. The adapter accepts
 each image as a `DigitInput` and returns a `Digit` with the predicted digit
@@ -77,7 +77,7 @@ and its full list of logits.
 
 `DigitInput.image` uses {py:data}`~nomad.well_format.Tensor` to serialize the
 image as a base64-encoded string for the JSON arguments of an
-{mcp}`MCP tool call <specification/2025-11-25/server/tools#calling-tools>`.
+{mcp}`MCP tool call <specification/latest/server/tools#calling-tools>`.
 Since each prediction has only ten logits, `Digit.logits` uses a Python list of floats.
 
 The {repo_file}`basic test suite <docs/examples/mnist/test_mnist_adapter.py>`
