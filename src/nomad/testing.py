@@ -318,14 +318,25 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
         Use :meth:`handle_meta_errors` for operations that PyTorch's
         :external+torch:doc:`meta device <meta>` does not support.
         """
+        assert isinstance(request.param, torch.device), "device must be a torch.device"
         return request.param
 
     @pytest.fixture
-    def _observations(self, queries):
-        return _split_queries(queries)
+    def _observations(self, queries, tool):
+        inputs, outputs = _split_queries(queries)
+        for item in inputs:
+            assert isinstance(item, tool.args_schema), (
+                "Input does not match args_schema"
+            )
+        if outputs is not None:
+            for expected in outputs:
+                assert isinstance(expected, tool.output_schema), (
+                    "Reference does not match output_schema"
+                )
+        return inputs, outputs
 
     @pytest.fixture
-    def obs(self, request, _observations) -> tuple[Input, Output | None]:
+    def obs(self, request, _observations, tool) -> tuple[Input, Output | None]:
         """Return a copied ``(input, expected_output)`` pair for one example from :meth:`queries`.
 
         ``expected_output`` is ``None`` when the :meth:`queries` fixture returns only inputs.
@@ -333,21 +344,35 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
         inputs, outputs = _observations
         index = request.param
         expected = outputs[index] if outputs is not None else None
-        return deepcopy((inputs[index], expected))
+        item, expected = deepcopy((inputs[index], expected))
+        assert isinstance(item, tool.args_schema), "Input does not match args_schema"
+        if outputs is not None:
+            assert isinstance(expected, tool.output_schema), (
+                "Reference does not match output_schema"
+            )
+        return item, expected
 
     @pytest.fixture
-    def input(self, obs) -> Input:
+    def input(self, obs, tool) -> Input:
         """Return a single input defined by :meth:`queries` for the current test case."""
-        return obs[0]
+        item, _ = obs
+        assert isinstance(item, tool.args_schema), "Input does not match args_schema"
+        return item
 
     @pytest.fixture
     def _batch_indices(self, request, _observations):
         inputs, _ = _observations
-        return random.Random(request.param).choices(range(len(inputs)), k=request.param)
+        size = request.param
+        indices = random.Random(size).choices(range(len(inputs)), k=size)
+        assert len(indices) == size > 0, "Expected one index for each batch item"
+        assert all(type(i) is int and 0 <= i < len(inputs) for i in indices), (
+            "Batch indices must be valid input indices"
+        )
+        return indices
 
     @pytest.fixture
     def obs_batched(
-        self, _observations, _batch_indices
+        self, _observations, _batch_indices, tool
     ) -> tuple[list[Input], list[Output] | None]:
         """Return ``(inputs, expected_outputs)`` for each batch size.
 
@@ -359,28 +384,55 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
         """
         inputs, outputs = _observations
         if outputs is None:
-            return [deepcopy(inputs[i]) for i in _batch_indices], None
-        pairs = [deepcopy((inputs[i], outputs[i])) for i in _batch_indices]
-        return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+            batch_inputs = [deepcopy(inputs[i]) for i in _batch_indices]
+            batch_outputs = None
+        else:
+            pairs = [deepcopy((inputs[i], outputs[i])) for i in _batch_indices]
+            batch_inputs = [pair[0] for pair in pairs]
+            batch_outputs = [pair[1] for pair in pairs]
+            for expected in batch_outputs:
+                assert isinstance(expected, tool.output_schema), (
+                    "Reference does not match output_schema"
+                )
+        assert batch_inputs, "Expected a nonempty input batch"
+        for item in batch_inputs:
+            assert isinstance(item, tool.args_schema), (
+                "Input does not match args_schema"
+            )
+        return batch_inputs, batch_outputs
 
     @pytest.fixture
-    def input_batched(self, obs_batched) -> list[Input]:
+    def input_batched(self, obs_batched, tool) -> list[Input]:
         """Return the input list from :meth:`obs_batched` for each batch size."""
-        return obs_batched[0]
+        inputs, _ = obs_batched
+        assert isinstance(inputs, list) and inputs, "Expected a nonempty list of inputs"
+        for item in inputs:
+            assert isinstance(item, tool.args_schema), (
+                "Input does not match args_schema"
+            )
+        return inputs
 
     @pytest.fixture
-    def tool(self, model_directory: Path) -> TorchModuleTool:
+    def tool(self, capfd, model_directory: Path) -> TorchModuleTool:
         """Load a fresh adapter with ``tool_class.from_pretrained(str(model_directory))``.
 
-        No additional keyword arguments are supplied. Each test case receives
-        an independent instance, allowing device tests to move its model to meta.
+        No additional keyword arguments are supplied. Loading must leave stdout empty.
+        Each test case receives an independent instance, allowing device tests to
+        move its model to meta.
         """
         assert isinstance(model_directory, Path), "model_directory must return a Path"
         assert model_directory.is_dir(), (
             f"Model directory does not exist: {model_directory}"
         )
         assert issubclass(self.tool_class, TorchModuleTool)
-        return self.tool_class.from_pretrained(str(model_directory))
+        tool = self.tool_class.from_pretrained(str(model_directory))
+        assert is_torch_module_tool_instance(tool)
+        assert isinstance(tool, self.tool_class), (
+            f"from_pretrained must return an instance of {self.tool_class.__name__}"
+        )
+        stdout = capfd.readouterr().out
+        assert not stdout, f"Adapter must not write to stdout: {stdout}"
+        return tool
 
     def fm_forward(self, forward: Callable[..., Any], *args, **kwargs) -> Any:
         """Mock the forward pass of the adapter's foundation model.
@@ -427,6 +479,9 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
             name=f"fm.{self.fm_forward_method}", wraps=partial(self.fm_forward, forward)
         )
         monkeypatch.setattr(tool.fm, self.fm_forward_method, mock)
+        assert getattr(tool.fm, self.fm_forward_method) is mock, (
+            f"mock_fm must replace tool.fm.{self.fm_forward_method}"
+        )
         return mock
 
     def assert_output(
@@ -489,6 +544,16 @@ class TorchModuleToolTests[Input: BaseModel, Output: BaseModel](ABC):
         assert is_torch_module_tool_instance(tool)
         assert isinstance(tool, TorchModuleTool)
         assert isinstance(tool, self.tool_class)
+
+    def test_no_stdout(self, capfd, tool, input_batched, device, mock_fm):
+        """Check that an adapter does not write to stdout in operation"""
+        with self.handle_meta_errors(device, action="ignore"):
+            tool.fm = tool.fm.to(device)
+            tool.device = device
+            tool.batch(input_batched, max_concurency=len(input_batched))
+            mock_fm.assert_called()
+        stdout = capfd.readouterr().out
+        assert not stdout, f"Adapter must not write to stdout: {stdout}"
 
     def test_json_schemas(self, tool):
         """Check that `args_schema` and `output_schema` for the tool can be published as JSON"""

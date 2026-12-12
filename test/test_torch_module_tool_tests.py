@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,6 +94,39 @@ class TestWithExpectedOutputs(AdapterExamples):
         assert default_device() == torch.device("cpu")
         assert tool.device == torch.device("cpu")
 
+    def test_tool_fixture_rejects_loader_stdout(self, monkeypatch, request):
+        load = self.tool_class.from_pretrained
+
+        def noisy_load(path):
+            os.write(1, b"Loading checkpoint\n")
+            return load(path)
+
+        monkeypatch.setattr(self.tool_class, "from_pretrained", noisy_load)
+        with pytest.raises(
+            AssertionError, match="Adapter must not write to stdout: Loading checkpoint"
+        ):
+            request.getfixturevalue("tool")
+
+    def test_tool_fixture_rejects_a_different_adapter(self, monkeypatch, request):
+        class OtherAdapter(Adapter):
+            pass
+
+        monkeypatch.setattr(self, "tool_class", OtherAdapter)
+        monkeypatch.setattr(OtherAdapter, "from_pretrained", Adapter.from_pretrained)
+        with pytest.raises(
+            AssertionError, match="must return an instance of OtherAdapter"
+        ):
+            request.getfixturevalue("tool")
+
+    @pytest.mark.parametrize("schema", ["args_schema", "output_schema"])
+    def test_observations_use_loaded_schema(self, tool, schema, request):
+        class CheckpointSchema(getattr(tool, schema)):
+            pass
+
+        setattr(tool, schema, CheckpointSchema)
+        with pytest.raises(AssertionError, match=schema):
+            request.getfixturevalue("_observations")
+
     def test_mock_records_original_forward(self, tool, mock_fm):
         values = torch.tensor([3])
         torch.testing.assert_close(tool.fm(input=values), values)
@@ -180,6 +215,42 @@ def mock_fm(adapter, monkeypatch):
     mock = Mock(wraps=adapter.fm.forward)
     monkeypatch.setattr(adapter.fm, "forward", mock)
     return mock
+
+
+def test_no_stdout_keeps_earlier_output(capfd, adapter, mock_fm):
+    print("Preparing the checkpoint")
+    with pytest.raises(
+        AssertionError,
+        match="Adapter must not write to stdout: Preparing the checkpoint",
+    ):
+        AdapterExamples().test_no_stdout(
+            capfd, adapter, [Input(value=1)], torch.device("cpu"), mock_fm
+        )
+
+
+@pytest.mark.parametrize("device", ["cpu", "meta"])
+@pytest.mark.parametrize("fd", [1, 2])
+def test_adapter_stdout(capfd, adapter, mock_fm, device, fd):
+    def with_banner(values):
+        assert values.device == torch.device(device)
+        assert len(values) == 2
+        os.write(fd, b"Model startup banner\n")
+        return values
+
+    mock_fm.side_effect = with_banner
+    suite = AdapterExamples()
+    suite.default_meta_error_action = "error"
+    inputs = [Input(value=1), Input(value=2)]
+    expected = (
+        pytest.raises(
+            AssertionError,
+            match="Adapter must not write to stdout: Model startup banner",
+        )
+        if fd == 1
+        else nullcontext()
+    )
+    with expected:
+        suite.test_no_stdout(capfd, adapter, inputs, torch.device(device), mock_fm)
 
 
 @pytest.mark.parametrize("schema_attr", ["args_schema", "output_schema"])
