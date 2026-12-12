@@ -249,11 +249,13 @@ than loading the model in
 
 ### Example adapters
 
-The {repo_file}`demo server <container/demo>` shows how two
-{py:class}`~nomad.fm_base_tool.TorchModuleTool` adapters handle different input
-formats and batch predictions. Both are configured in
+These {py:class}`~nomad.fm_base_tool.TorchModuleTool` adapters show how to handle
+different input formats and batch predictions. The {repo_file}`demo server <container/demo>`
+configures JANUS and MIST in
 {repo_file}`nomad.yml <container/demo/nomad.yml>`.
 
+- {repo_file}`mnist/adapter.py <docs/examples/mnist/adapter.py>` classifies 28×28
+  grayscale images of handwritten digits and returns the predicted digit and logits.
 - {repo_file}`diffunet2.py <container/demo/src/nomad_demo/diffunet2.py>`
   serves [JANUS](https://huggingface.co/90879c/Janus-first2last), a PDE
   surrogate for the [HEAT PLI dataset](https://arxiv.org/abs/2604.18828).
