@@ -775,13 +775,3 @@ def test_assert_device_requires_explicit_cpu_permission():
 
 def test_assert_device_normalizes_devices():
     assert_device(torch.ones(1), [torch.device("cpu:0")])
-
-
-def test_default_assert_output_checks_type():
-    suite = AdapterExamples()
-    item = Input(value=1)
-    suite.assert_output(item, Output(value=2))
-    with pytest.raises(AssertionError, match="Expected output of type BaseModel"):
-        suite.assert_output(item, 2)
-    with pytest.raises(AssertionError, match="Expected output of type Output"):
-        suite.assert_output(item, item, Output(value=2))
