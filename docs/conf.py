@@ -59,9 +59,11 @@ extensions = [
     "asciinema_player",
     "myst_nb",
     "page_cards",
+    "method_summary",
     "sphinx_click.ext",
     "sphinx_design",
     "sphinx.ext.autodoc",
+    "sphinx.ext.autosummary",
     "sphinx.ext.intersphinx",
     "sphinx.ext.extlinks",
     "sphinx_copybutton",
@@ -154,7 +156,6 @@ nitpick_ignore_regex = [
 extlinks = {
     "mcp": ("https://modelcontextprotocol.io/%s", "MCP %s"),
     "uv": ("https://docs.astral.sh/uv/%s", "uv %s"),
-    "ursa": ("https://github.com/lanl/ursa/blob/main/%s", "ursa/%s"),
     "repo_file": (f"{source_repository}/blob/{source_branch}/%s", "%s"),
 }
 
