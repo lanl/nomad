@@ -3,6 +3,7 @@
 Nomad can download and cache model weights from various sources. Config files
 use the `name_or_path` field to choose the source.
 
+(model-source-formats)=
 | Name | Example |
 | --- | --- |
 | Local directory URI | `file:models/my-model` |

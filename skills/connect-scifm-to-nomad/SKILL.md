@@ -16,7 +16,7 @@ validation with the user.
 Read the relevant published docs before making implementation decisions:
 
 - Model Builder guide: `https://lanl.github.io/nomad/latest/guides/model-builder.html`
-- Deployment specification: `https://lanl.github.io/nomad/latest/deployments/deployment-spec.html`
+- Adapter Specification: `https://lanl.github.io/nomad/latest/deployments/deployment-spec.html`
 - Config reference: `https://lanl.github.io/nomad/latest/reference/config.html`
 - `TorchModuleTool` API: `https://lanl.github.io/nomad/latest/reference/api-torch-module-tool.html`
 - `WellFormat` API: `https://lanl.github.io/nomad/latest/reference/api-well-format.html`

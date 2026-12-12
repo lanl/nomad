@@ -1,0 +1,3 @@
+fmod_models:
+  - model_class: mnist.model.ClassifyDigitAdapterRandom
+    name_or_path: file:models/mnist

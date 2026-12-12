@@ -12,7 +12,7 @@ card:
 # Demo Deployment Guide
 
 This page documents how to serve models with Nomad.
-For rules and constraints, read {doc}`Deployment Specification <deployment-spec>`.
+For rules and constraints, read {doc}`Adapter Specification <deployment-spec>`.
 
 ## Running Nomad in a Container
 
