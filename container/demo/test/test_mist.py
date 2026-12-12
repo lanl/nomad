@@ -20,9 +20,11 @@ class TinyRegressor(torch.nn.Module):
         self.embedding = torch.nn.Embedding.from_pretrained(
             torch.tensor([[0.0], [0.0], [1.0], [2.0], [3.0]])
         )
-        self.config = SimpleNamespace(encoding="smiles", channels=[{"name": "score"}])
+        self.config = SimpleNamespace(
+            encoding="smiles", channels=[{"name": "score", "unit": "dimensionless"}]
+        )
 
-    def forward(self, input_ids, attention_mask, **kwargs):
+    def forward(self, input_ids, attention_mask):
         logits = (self.embedding(input_ids) * attention_mask.unsqueeze(-1)).sum(1)
         return SimpleNamespace(logits=logits)
 
@@ -64,7 +66,9 @@ class TestFinetunedMistModel(TorchModuleToolTests):
             MolecularProperties(
                 molecule=smi,
                 properties={
-                    "score": Property(value=value, units=None, description=None)
+                    "score": Property(
+                        value=value, units="dimensionless", description=None
+                    )
                 },
             )
             for smi, value in examples
@@ -74,3 +78,16 @@ class TestFinetunedMistModel(TorchModuleToolTests):
     def assert_output(self, input, output, expected_output=None):
         if expected_output is not None:
             assert output == expected_output
+
+    def test_reuse_preprocessed_batch(self, tool, queries):
+        inputs, outputs = queries
+        batch = tool.preprocess(inputs)
+        for _ in range(2):
+            assert list(tool.postprocess(tool._forward(batch))) == outputs
+
+    @pytest.mark.parametrize("shape", [(1, 1), (2, 2)])
+    def test_mismatched_predictions(self, tool, queries, mock_fm, shape):
+        inputs, _ = queries
+        mock_fm.return_value = torch.zeros(shape)
+        with pytest.raises(ValueError, match="molecules, channels"):
+            tool.batch(inputs[:2])

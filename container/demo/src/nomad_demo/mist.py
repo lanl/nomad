@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Self, TypedDict
 
 import torch
 from pydantic import BaseModel, Field
-from transformers import AutoModel, AutoTokenizer, DataCollatorWithPadding
+from transformers import AutoModel, AutoTokenizer, PreTrainedTokenizerBase
 
 from nomad.fm_base_tool import TorchModuleTool
 
@@ -22,17 +22,23 @@ class Molecule(BaseModel):
     smi: SMILES = Field(description="SMILES string for one molecule")
 
 
+class MistInputs(TypedDict):
+    molecules: list[Molecule]
+    input_ids: torch.Tensor
+    attention_mask: torch.Tensor
+
+
+class MistOutput(TypedDict):
+    molecules: list[Molecule]
+    output: torch.Tensor
+
+
 class FinetunedMistModel(
-    TorchModuleTool[
-        Molecule,
-        MolecularProperties,
-        dict[str, torch.Tensor],
-        dict[str, Any],
-    ]
+    TorchModuleTool[Molecule, MolecularProperties, MistInputs, MistOutput]
 ):
     """Small adapter for finetuned public MIST sequence models."""
 
-    tokenizer: Any
+    tokenizer: PreTrainedTokenizerBase
     channels: list[str]
     channel_definitions: list[dict[str, Any]]
     encoding: str = "smiles"
@@ -40,10 +46,15 @@ class FinetunedMistModel(
     output_schema: type[MolecularProperties] = MolecularProperties
 
     @classmethod
-    def from_pretrained(cls, name_or_path: str, *args, **kwargs):
-        batch_size = int(kwargs.pop("batch_size", 16))
-        channels = kwargs.pop("channels", None)
-        kwargs["trust_remote_code"] = kwargs.get("trust_remote_code", True)
+    def from_pretrained(
+        cls,
+        name_or_path: str | Path,
+        *args,
+        batch_size: int = 16,
+        channels: list[str] | None = None,
+        **kwargs,
+    ) -> Self:
+        kwargs.setdefault("trust_remote_code", True)
         model = AutoModel.from_pretrained(name_or_path, *args, **kwargs)
         tokenizer = AutoTokenizer.from_pretrained(name_or_path, **kwargs)
         path = Path(name_or_path)
@@ -53,8 +64,8 @@ class FinetunedMistModel(
         selected_channels = channels or [item["name"] for item in channel_definitions]
         return cls(
             name=name,
-            description="Predicts a molecular property for one SMILES string.",
-            fm=model,
+            description=f"Predicts {', '.join(selected_channels)} for one SMILES string.",
+            fm=model.eval(),
             tokenizer=tokenizer,
             channels=selected_channels,
             channel_definitions=channel_definitions,
@@ -62,43 +73,51 @@ class FinetunedMistModel(
             batch_size=batch_size,
         )
 
-    def preprocess(self, inputs: Sequence[Molecule]) -> dict[str, Any]:
+    def preprocess(self, inputs: Sequence[Molecule]) -> MistInputs:
         smis = [item.smi for item in inputs]
         if self.encoding != "smiles":
             smis = [
                 validate_and_canonicalize_smiles(smi, self.encoding) for smi in smis
             ]
 
-        collate_fn = DataCollatorWithPadding(self.tokenizer)
-        encoded = collate_fn(self.tokenizer(smis))
+        encoded = self.tokenizer(
+            smis, padding=True, return_attention_mask=True, return_tensors="pt"
+        )
         return {
             "molecules": list(inputs),
-            **{key: value.to(self.device) for key, value in encoded.items()},
+            "input_ids": encoded["input_ids"].to(self.device),
+            "attention_mask": encoded["attention_mask"].to(self.device),
         }
 
-    def _forward(self, model_inputs: dict[str, Any]) -> dict[str, Any]:
-        molecules = model_inputs.pop("molecules")
-        outputs = self.fm(**model_inputs)
-        logits = _as_tensor(outputs)
-        return {"molecules": molecules, "output": logits.detach().cpu()}
+    def _forward(self, model_inputs: MistInputs) -> MistOutput:
+        outputs = self.fm(
+            input_ids=model_inputs["input_ids"],
+            attention_mask=model_inputs["attention_mask"],
+        )
+        return {
+            "molecules": model_inputs["molecules"],
+            "output": _as_tensor(outputs).detach().cpu(),
+        }
 
-    def postprocess(
-        self, model_output: dict[str, Any]
-    ) -> Iterable[MolecularProperties]:
+    def postprocess(self, model_output: MistOutput) -> Iterable[MolecularProperties]:
         molecules = model_output["molecules"]
-        values = model_output["output"].reshape(model_output["output"].shape[0], -1)
-        for row, molecule in zip(values, molecules, strict=False):
+        values = model_output["output"]
+        if values.ndim == 1:
+            values = values.unsqueeze(-1)
+        expected_shape = (len(molecules), len(self.channel_definitions))
+        if values.shape != expected_shape:
+            raise ValueError(
+                f"Expected MIST predictions shaped {expected_shape} (molecules, channels), "
+                f"got {tuple(values.shape)}"
+            )
+        for row, molecule in zip(values.tolist(), molecules, strict=True):
             properties = {
                 channel["name"]: Property(
-                    value=float(value),
-                    units=channel.get("units"),
+                    value=value,
+                    units=channel.get("units", channel.get("unit")),
                     description=channel.get("description"),
                 )
-                for channel, value in zip(
-                    self.channel_definitions,
-                    row.tolist(),
-                    strict=False,
-                )
+                for channel, value in zip(self.channel_definitions, row, strict=True)
                 if channel["name"] in self.channels
             }
             yield MolecularProperties(molecule=molecule.smi, properties=properties)

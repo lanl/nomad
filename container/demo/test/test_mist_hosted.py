@@ -1,5 +1,3 @@
-"""Run the MIST adapter against a pinned Hugging Face checkpoint."""
-
 import math
 from pathlib import Path
 
@@ -16,10 +14,7 @@ class TestHostedMistModel(TorchModuleToolTests):
     @pytest.fixture(scope="session")
     @classmethod
     def model_directory(cls) -> Path:
-        return RepoSpec.parse(
-            "hf://mist-models/mist-28M-kcwb9le5-esol"
-            "@e62653622a4a5efc951128c3652d8850d76f7379"
-        ).pull()
+        return RepoSpec.parse("hf://mist-models/mist-28M-kcwb9le5-esol").pull()
 
     @pytest.fixture
     def queries(self) -> list[Molecule]:
