@@ -1,4 +1,5 @@
-# Nomad Adapter Specification
+(nomad-adapter-specification)=
+# Adapter Specification
 
 This page codifies the expected behavior of a Nomad Adapter, an instance of
 {py:class}`TorchModuleTool <nomad.fm_base_tool.TorchModuleTool>`.

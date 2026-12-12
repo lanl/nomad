@@ -83,7 +83,7 @@ point. In practice, connecting a SciFM means supplying four pieces:
 
 This page focuses on getting that integration working end to end. Specific
 deployment rules and packaging constraints live in the
-{doc}`Deployment Specification </deployments/deployment-spec>`.
+{doc}`Adapter Specification </deployments/deployment-spec>`.
 
 ```{important}
 This guide uses [uv][] for package management.
