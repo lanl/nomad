@@ -22,15 +22,7 @@ test-compat:
         pytest --quiet test/test_truststore.py -k legacy_huggingface_session
 
 build-image:
-    #!/usr/bin/env bash
-    build_args=()
-    if [[ -n "${NOMAD_CA_CERT_PATH:-}" ]]; then
-        build_args+=(--secret "id=nomad_build_ca,src=${NOMAD_CA_CERT_PATH}")
-    fi
-    docker buildx build "${build_args[@]}" \
-        --tag nomad-demo:latest \
-        --file ./container/demo/Dockerfile \
-        .
+    ./container/demo/build.sh
 
 act workflow="" image="catthehacker/ubuntu:act-latest":
     set -- pull_request \

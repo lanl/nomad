@@ -291,6 +291,8 @@ def test_nomad_checkout_material_tracks_source_not_docs(tmp_path: Path):
     original = model_env._nomad_checkout_material(checkout)
 
     (checkout / "docs" / "guide.md").write_text("docs")
+    (checkout / "src" / "oci" / "target").mkdir(parents=True)
+    (checkout / "src" / "oci" / "target" / "local.so").write_bytes(b"extension")
     (checkout / "src" / "nomad" / "__pycache__").mkdir()
     (checkout / "src" / "nomad" / "__pycache__" / "module.pyc").write_bytes(b"pyc")
     assert model_env._nomad_checkout_material(checkout) == original

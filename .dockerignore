@@ -5,3 +5,7 @@
 *.pyc
 *.log
 docs/_build/
+container/demo/build/
+container/demo/dist/
+nomad-bake/
+src/oci/target/

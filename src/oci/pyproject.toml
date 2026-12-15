@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "nomad-oci"
+description = "Lazy OCI image composition and registry transfers"
+readme = { text = "Python bindings for composing and publishing multi-platform OCI images with lazy, disk-backed layers.", content-type = "text/plain" }
+requires-python = ">=3.12"
+version = "0.2.1"
+license = "Apache-2.0"
+
+[tool.maturin]
+locked = true
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/**/*.rs" },
+]

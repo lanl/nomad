@@ -16,6 +16,7 @@ from fastmcp import FastMCP
 from fastmcp.mcp_config import StdioMCPServer
 from typer.core import TyperCommand
 
+from .build.cli import app as build_app
 from .common.config_errors import ConfigError
 from .common.upstream_errors import UpstreamConnectionError
 from .config import ServerConfig
@@ -40,6 +41,7 @@ app = typer.Typer(
     ),
     rich_markup_mode="markdown",
 )
+app.add_typer(build_app, name="build")
 app.command(
     "export",
     short_help="Bundle models and rewrite a deployable config.",

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[oc]
 build/
+!src/nomad/build/
 dist/
 wheels/
 *.egg-info
@@ -21,3 +22,7 @@ ursa_workspace/
 
 # secrets
 .env
+
+/src/oci/target/
+/src/oci/*.so
+/nomad-bake/

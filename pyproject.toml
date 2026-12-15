@@ -25,6 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+oci = ["nomad-oci==0.2.1"]
 otel = [
     # API interfaces for tracers, meters, spans, and metric instruments.
     "opentelemetry-api>=1.40.0",
@@ -46,6 +47,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["nomad", "nomad.*"]
 
 [dependency-groups]
 lint = [
@@ -84,6 +86,8 @@ docs = [
 nomad = "nomad.__main__:main"
 
 [tool.pytest.ini_options]
+# Generated Sphinx downloads can include runnable examples named test_*.py.
+addopts = "--ignore=docs/_build"
 asyncio_mode = "auto"
 markers = [
     "asyncio: tests requiring asyncio",
@@ -97,6 +101,12 @@ select = [
     "I001", "UP", # Use 3.9+ style
     "W191", "W291", "W292", "W605", # Whitespace lints
 ]
+
+[tool.uv.sources]
+nomad-oci = { path = "src/oci" }
+
+[tool.uv.config-settings-package]
+nomad-oci = { "maturin.build-args" = "--generate-stubs" }
 
 [tool.uv.pip]
 torch-backend = "auto"

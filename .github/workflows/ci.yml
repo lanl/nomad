@@ -14,6 +14,19 @@ env:
   UV_PYTHON: 3.12.12
   UV_TORCH_BACKEND: cpu
 jobs:
+  oci-wheels:
+    uses: ./.github/workflows/oci-wheels.yml
+  oci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990
+      - name: Check Rust and Python composition
+        run: |
+          cargo fmt --manifest-path src/oci/Cargo.toml --check
+          cargo clippy --manifest-path src/oci/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path src/oci/Cargo.toml --locked
+          uv run --extra oci --group test pytest -q test/test_build.py test/oci/test_composition.py test/oci/test_local.py
   lint:
     name: Lint
     runs-on: ubuntu-latest

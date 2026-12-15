@@ -33,20 +33,17 @@ RUN chmod 755 /usr/local/bin/git-credential-k8s-secret \
 
 # Install the dependencies
 COPY pyproject.toml uv.lock README.md /opt/nomad/
+COPY src/oci/pyproject.toml /opt/nomad/src/oci/
 RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=secret,id=nomad_build_ca,target=/etc/ssl/certs/ca-certificates.crt \
     uv sync --frozen --no-install-project --directory /opt/nomad
 
-# Install nomad
-COPY src/ /opt/nomad/src/
+# Supply the same Nomad wheel to uv when creating model environments, including
+# for builds of a version that has not been published to a package index yet.
+COPY src/nomad/ /opt/nomad/src/nomad/
 RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=secret,id=nomad_build_ca,target=/etc/ssl/certs/ca-certificates.crt \
     uv sync --frozen --no-editable --directory /opt/nomad \
+    && uv build --no-sources --wheel /opt/nomad --out-dir /opt/nomad/dist \
     && ln -sf /opt/nomad/.venv/bin/nomad /usr/local/bin/
-
-EXPOSE 38217
-ENV \
-    NOMAD_SERVE_CONFIG="/etc/nomad/config.yml" \
-    NOMAD_SERVE_TRANSPORT="http" \
-    NOMAD_SERVE_HOST="0.0.0.0" \
-    NOMAD_SERVE_PORT="38217"
-ENTRYPOINT ["nomad"]
-CMD ["serve"]
+ENV UV_FIND_LINKS=/opt/nomad/dist

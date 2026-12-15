@@ -104,11 +104,6 @@ def image(
             "--publish",
             "38217:38217",
             image,
-            "serve",
-            "--transport=streamable-http",
-            "--host=0.0.0.0",
-            "--port=38217",
-            "/nomad/container/demo/nomad-smoke.yml",
         )
         verify_nomad(host)
     finally:
@@ -120,14 +115,10 @@ def image(
 def observability(
     image: str = typer.Option(..., help="Demo image used by the Nomad service."),
     host: str = typer.Option("127.0.0.1", help="Hostname used to probe services."),
-    config: str = typer.Option(
-        "/nomad/container/demo/nomad-smoke.yml",
-        help="Nomad config path in the container.",
-    ),
 ) -> None:
     """Start Compose and verify Nomad plus every observability service."""
     compose = ("docker", "compose", "--file", "container/demo/compose.yml")
-    environment = os.environ | {"NOMAD_CONFIG": config, "NOMAD_DEMO_IMAGE": image}
+    environment = os.environ | {"NOMAD_DEMO_IMAGE": image}
     try:
         run(*compose, "config", "--quiet", env=environment)
         run(*compose, "up", "--detach", "--no-build", env=environment)

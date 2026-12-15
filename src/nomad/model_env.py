@@ -422,16 +422,27 @@ def _local_source_digest(path: Path) -> bytes:
     return digest.digest()
 
 
-def copy_local_source(source: Path, destination: Path) -> None:
+def copy_local_source(
+    source: Path, destination: Path, *, exclude_directory: Path | None = None
+) -> None:
     """Copy a local package file or source tree, skipping what hashing skips.
 
     Args:
         source: The file or directory a ``file:`` requirement points at.
         destination: Where to put the copy; must not exist yet.
+        exclude_directory: Generated output to omit when copying its parent.
     """
 
     def ignore(root: str, names: list[str]) -> list[str]:
-        return [name for name in names if _is_skipped_source_dir(Path(root), name)]
+        return [
+            name
+            for name in names
+            if _is_skipped_source_dir(Path(root), name)
+            or (
+                exclude_directory is not None
+                and (Path(root) / name).resolve() == exclude_directory
+            )
+        ]
 
     copy_cow(source, destination, ignore=ignore)
 
@@ -444,6 +455,9 @@ def _is_skipped_source_dir(parent: Path, name: str) -> bool:
     """
     path = parent / name
     if not path.is_dir():
+        return False
+    # A Python package named build (including nomad.build) is source.
+    if name == "build" and (path / "__init__.py").is_file():
         return False
     return (
         name in _SKIPPED_SOURCE_DIRS
@@ -506,7 +520,7 @@ def _nomad_requirement() -> tuple[str, bytes]:
 def _nomad_checkout_material(source_root: Path) -> bytes:
     """Return checksum material for a Nomad source checkout.
 
-    Covers ``pyproject.toml`` and the ``src`` tree that gets installed, so any
+    Covers ``pyproject.toml`` and the ``src/nomad`` package that gets installed, so any
     edit to Nomad's code or dependencies gives model environments a new
     identity, while edits to tests or docs do not.
 
@@ -519,7 +533,7 @@ def _nomad_checkout_material(source_root: Path) -> bytes:
     return b"\0".join(
         (
             (source_root / "pyproject.toml").read_bytes(),
-            _local_source_digest(source_root / "src"),
+            _local_source_digest(source_root / "src" / "nomad"),
         )
     )
 
