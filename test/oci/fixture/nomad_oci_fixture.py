@@ -16,6 +16,7 @@ class Input(BaseModel):
 class Output(BaseModel):
     value: int
     version: str
+    torch_file: str
 
 
 class Tool(TorchModuleTool):
@@ -40,4 +41,8 @@ class Tool(TorchModuleTool):
 
     def postprocess(self, inputs):
         for item in inputs:
-            yield Output(value=item.value + self.offset, version=idna.__version__)
+            yield Output(
+                value=item.value + self.offset,
+                version=idna.__version__,
+                torch_file=str(Path(torch.__file__).resolve()),
+            )

@@ -386,14 +386,18 @@ impl Client {
         })
     }
 
-    fn read(&self, layer: Layer, path: &str) -> Result<Vec<u8>> {
-        let mut input = self.reader(&layer)?.take(layer.size() as u64 + 1);
-        let bytes = archive::read_file(&mut input, layer.media_type(), path)?;
+    fn read_layer<T>(
+        &self,
+        layer: &Layer,
+        read: impl FnOnce(&mut dyn Read) -> Result<T>,
+    ) -> Result<T> {
+        let mut input = self.reader(layer)?.take(layer.size() as u64 + 1);
+        let value = read(&mut input)?;
         // tar stops at the end marker. Consume any trailing bytes so
         // oci-client completes its verification of the blob digest.
         io::copy(&mut input, &mut io::sink())?;
         ensure!(input.limit() == 1, "incorrect layer size");
-        Ok(bytes)
+        Ok(value)
     }
 }
 
@@ -496,7 +500,27 @@ impl Client {
         layer: Layer,
         path: &str,
     ) -> Result<Bound<'py, PyBytes>> {
-        let bytes = py.detach(|| self.read(layer, path))?;
+        let bytes = py.detach(|| {
+            self.read_layer(&layer, |input| {
+                archive::read_file(input, layer.media_type(), path)
+            })
+        })?;
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Split a regular-file tree by immediate subdirectory, grouping trees
+    /// at or below the byte threshold. Each layer carries its directory hashes.
+    fn split_directories(
+        &self,
+        py: Python<'_>,
+        layer: Layer,
+        directory: PathBuf,
+        threshold: u64,
+    ) -> Result<Vec<crate::split::Part>> {
+        py.detach(|| {
+            self.read_layer(&layer, |input| {
+                crate::split::directories(input, &layer, &directory, threshold)
+            })
+        })
     }
 }

@@ -12,6 +12,10 @@ fmod_models:
     batch_size: 16
     env:
       - nomad-demo-server==0.1.0
+      # Share the GPU libraries installed by the base image's uv.lock.
+      - torch==2.12.1
+      # MIST imports IterableDataset with the current PyArrow API.
+      - datasets>=5,<6
       - smirk==0.2.0
       - transformers==4.56.2
   - <<: *mist

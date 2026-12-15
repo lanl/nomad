@@ -1,5 +1,6 @@
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,15 @@ import yaml
 from typer.testing import CliRunner
 
 from nomad.build import images
-from nomad.build.plan import BASE_LABEL, SOURCE_PREFIX, materialize, plan, prepare_bake
+from nomad.build.plan import (
+    BASE_LABEL,
+    PACKAGE_LABEL,
+    PACKAGES,
+    SOURCE_PREFIX,
+    materialize,
+    plan,
+    prepare_bake,
+)
 from nomad.cli import app
 from nomad.config import ServerConfig
 from nomad.model_env import ModelEnvironment
@@ -84,8 +93,13 @@ def test_demo_config(tmp_path):
     config = ServerConfig.from_file(path.parent / mist["context"] / "config.yml")
     assert len(config.fmod_models) == 5
     assert not config.tool_manager.build_envs
+    with (demo.parents[1] / "uv.lock").open("rb") as lock:
+        packages = tomllib.load(lock)["package"]
+    torch = next(p["version"] for p in packages if p["name"] == "torch")
     assert all(
-        m.env and m.name_or_path.startswith("file:///var/cache/nomad/models/")
+        m.env
+        and f"torch=={torch}" in m.env
+        and m.name_or_path.startswith("file:///var/cache/nomad/models/")
         for m in config.fmod_models
     )
     sources = [
@@ -155,6 +169,18 @@ def test_build_env_and_pinned_bake_need_no_client(tmp_path, monkeypatch):
         instructions = (directory / "Dockerfile").read_text()
         assert instructions.count(f"FROM {BASE.removeprefix('https://')}") == 2
         assert instructions.split("FROM ")[-1].count("COPY ") == 2
+        # The base provides uv's cache and link settings for every target.
+        assert "UV_CACHE_DIR=" not in instructions
+        assert "UV_LINK_MODE=" not in instructions
+        if name == "env-host":
+            assert PACKAGE_LABEL not in target["labels"]
+            assert str(PACKAGES) not in instructions
+        else:
+            assert target["labels"][PACKAGE_LABEL] == str(PACKAGES)
+            assert f"from=builder,source={PACKAGES}" in instructions
+            assert instructions.index("cp -Rn ") < instructions.index(
+                "COPY --from=builder"
+            )
         assert target["labels"][BASE_LABEL] == BASE
         config = ServerConfig.from_file(directory / "config.yml")
         assert len({str(m.env) for m in config.fmod_models}) == 1

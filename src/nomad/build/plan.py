@@ -24,6 +24,8 @@ SOURCE_PREFIX = "io.github.lanl.nomad.source."
 CONFIG_PATH = Path("/etc/nomad/config.yml")
 CACHE = Path("/var/cache/nomad")
 VENV = CACHE / "venv"
+PACKAGES = Path("/var/cache/packages/archive-v0")
+PACKAGE_LABEL = "io.github.lanl.nomad.packages"
 
 
 def validate_platforms(platforms: list[str] | None) -> None:
@@ -84,10 +86,13 @@ class Group:
     sources: dict[str, str] = field(default_factory=dict)
 
     def labels(self, base: str) -> dict[str, str]:
-        return {
+        labels = {
             BASE_LABEL: base,
             **{SOURCE_PREFIX + key: uri for key, uri in self.sources.items()},
         }
+        if self.id != "host":
+            labels[PACKAGE_LABEL] = str(PACKAGES)
+        return labels
 
 
 def _container_requirements(
@@ -142,8 +147,7 @@ def plan(config: ServerConfig) -> dict[str, Group]:
                 f"Invalid or duplicate model name {name!r}. Set unique tool_name values."
             )
         names.add(model_id)
-        # Bake the final paths so add-weights can reuse the config and the
-        # environment above it. Only the build image needs the original URIs.
+        # Only the build image needs the original weight URIs.
         group.sources[model_id] = source.uri(base_dir=config.context_dir)
         entry = model.model_dump(mode="json", exclude_defaults=True)
         entry.update(tool_name=name, name_or_path=model_path(model_id).as_uri())
@@ -154,22 +158,24 @@ def plan(config: ServerConfig) -> dict[str, Group]:
 
 
 def dockerfile(base: str, group: Group) -> str:
-    # Only the two COPYs in the final stage produce filesystem layers. The
-    # isolated stage keeps installer caches and incidental writes out of them.
-    setup = ""
-    if group.packages:
-        setup = f"COPY venv/ {VENV}/\n"
-    elif group.id == "host":
+    # Keep uv's links in the venv layer. Only archive directories absent from
+    # the common base need to be packaged and split on the build runner.
+    if group.id == "host":
         setup = f"RUN mkdir -p {VENV} && touch {VENV}/.host\n"
+        packages = ""
+    else:
+        setup = f"COPY venv/ {VENV}/\n" if group.packages else ""
+        packages = f"""RUN --mount=type=bind,from=builder,source={PACKAGES},target=/archives \\
+    mkdir -p {PACKAGES} && cp -Rn /archives/. {PACKAGES}/
+"""
     return f"""FROM {base} AS builder
 COPY config.yml {CONFIG_PATH}
-{setup}RUN --mount=type=cache,target=/root/.cache/uv \\
-    --mount=type=secret,id=nomad_build_ca,target=/etc/ssl/certs/ca-certificates.crt \\
-    NOMAD_CACHE={CACHE} UV_LINK_MODE=copy nomad build env {CONFIG_PATH}
+{setup}RUN --mount=type=secret,id=nomad_build_ca,target=/etc/ssl/certs/ca-certificates.crt \\
+    nomad build env {CONFIG_PATH}
 
 FROM {base}
 COPY config.yml {CONFIG_PATH}
-COPY --from=builder {VENV}/ {VENV}/
+{packages}COPY --from=builder {VENV}/ {VENV}/
 """
 
 

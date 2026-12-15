@@ -16,6 +16,8 @@ from nomad.cli import app
 from nomad.config import ServerConfig
 
 oci = pytest.importorskip("nomad_oci")
+compose = pytest.importorskip("nomad.build.compose")
+TYPE = compose.TYPE
 HERE = Path(__file__).parent.resolve()
 ROOT = HERE.parents[1]
 
@@ -111,7 +113,9 @@ async def test_distributed_build(build_registry, tmp_path):
             "name_or_path": directory.as_uri(),
         }
         if name != "host":
-            model["env"] = [f"idna==3.{9 + i}", package]
+            # Both workers share NumPy with each other, Torch with the host,
+            # and keep distinct idna versions.
+            model["env"] = [f"idna==3.{9 + i}", "numpy==2.2.6", package]
         models.append(model)
     source.write_text(
         json.dumps(
@@ -138,6 +142,8 @@ async def test_distributed_build(build_registry, tmp_path):
     inputs = []
     client = oci.Client()
     weights = set()
+    packages = {}
+    split_once = False
     for name in json.loads(bake.read_text())["target"]:
         # Each target can be built without any of the other targets' outputs.
         opts = ["--set", f"*.secrets=id=nomad_build_ca,src={secret}"] if secret else []
@@ -155,6 +161,11 @@ async def test_distributed_build(build_registry, tmp_path):
         )
         ref = f"{repo}:{name}"
         baked = client.pull(ref)
+        if not split_once and name != "env-host":
+            split_tag = f"{repo}:split"
+            split_digest = _nomad("split", ref, split_tag)
+            ref = f"{repo}@{split_digest}"
+            split_once = True
         digest = _nomad(
             "add-weights",
             "--weights-root",
@@ -168,9 +179,19 @@ async def test_distributed_build(build_registry, tmp_path):
         index = client.pull(repo + "@" + digest)
         blobs = set()
         for platform in index.platforms:
-            layers = index.resolve(platform).layers_after(baked.resolve(platform))
-            assert len(layers) == 1
-            blobs.add(layers[0].digest)
+            layers = index.resolve(platform).layers
+            assert layers[-1].annotation(TYPE) == "config"
+            assert layers[-2].annotation(TYPE) == "weights"
+            assert layers[-3].digest == baked.resolve(platform).layers[-1].digest
+            blobs.add(layers[-2].digest)
+            directories = [
+                layer.digest for layer in layers if layer.annotation(TYPE) == "package"
+            ]
+            if name == "env-host":
+                assert not directories
+            else:
+                assert len(directories) > 1
+                packages.setdefault(platform, []).extend(directories)
         assert len(blobs) == 1
         weights.update(blobs)
     assert len(weights) == 3
@@ -187,17 +208,29 @@ async def test_distributed_build(build_registry, tmp_path):
     result = client.pull(ref)
     assert {str(p) for p in result.platforms} == {"linux/amd64", "linux/arm64"}
     requests = build_registry.requests()[before:]
-    for blob in weights:
+    for blob in weights.union(*packages.values()):
         assert any(r.startswith("HEAD ") and blob in r for r in requests)
         assert not any(r.startswith(("GET ", "PUT ")) and blob in r for r in requests)
     expected = {"one": (1, "3.10"), "two": (2, "3.11"), "host": (3, None)}
     base_index = client.pull(base)
     for platform in result.platforms:
         layers = result.resolve(platform).layers_after(base_index.resolve(platform))
-        assert len(layers) == 7
-        assert {layer.digest for layer in layers[-3:]} == weights
+        shared = packages[platform]
+        assert len(set(shared)) < len(shared)
+        assert [layer.annotation(TYPE) for layer in layers] == [
+            *(["package"] * len(set(shared))),
+            "env",
+            "env",
+            "env",
+            "weights",
+            "weights",
+            "weights",
+            "config",
+        ]
+        assert {layer.digest for layer in layers[:-7]} == set(shared)
+        assert {layer.digest for layer in layers[-4:-1]} == weights
         config = ServerConfig.model_validate_json(
-            client.read_layer_file(layers[0], "/etc/nomad/config.yml")
+            client.read_layer_file(layers[-1], "/etc/nomad/config.yml")
         )
         assert not config.tool_manager.build_envs
         assert {model.tool_name for model in config.fmod_models} == set(expected)
@@ -228,9 +261,14 @@ async def test_distributed_build(build_registry, tmp_path):
             assert set(expected) <= {
                 tool.name for tool in (await session.list_tools()).tools
             }
+            torch_files = set()
             for name, (offset, version) in expected.items():
                 response = await session.call_tool(name, {"value": 5})
                 assert not response.isError, response.content
                 assert response.structuredContent["value"] == 5 + offset
+                torch_files.add(response.structuredContent["torch_file"])
                 if version is not None:
                     assert response.structuredContent["version"] == version
+            (torch_file,) = torch_files
+            archive = Path(torch_file).relative_to(compose.PACKAGES).parts[0]
+            assert all(archive not in compose._members(layer) for layer in layers[:-7])

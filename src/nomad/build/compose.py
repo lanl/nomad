@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +22,8 @@ from .plan import (
     BASE_LABEL,
     CACHE,
     CONFIG_PATH,
+    PACKAGE_LABEL,
+    PACKAGES,
     SOURCE_PREFIX,
     VENV,
     canonical,
@@ -35,6 +39,8 @@ ENV = PREFIX + "env.id"
 LAYOUT = PREFIX + "env.layout"
 MODEL = PREFIX + "model.id"
 PATH = PREFIX + "config.path"
+MEMBERS = PREFIX + "package.hashes"
+SPLIT_THRESHOLD = 10 * 1024 * 1024
 VERSION = "1"
 SERVE_VARS = {
     "NOMAD_SERVE_CONFIG",
@@ -69,8 +75,11 @@ class Serving:
             or ".." in self.config.parts
             or not self.config.name
             or self.config.is_relative_to(CACHE)
+            or self.config.is_relative_to(PACKAGES.parent)
         ):
-            raise ValueError("Expected an absolute config file outside the Nomad cache")
+            raise ValueError(
+                "Expected an absolute config file outside the Nomad and uv caches"
+            )
 
     def configure(self, image: Image) -> Image:
         runtime = _runtime(image)
@@ -117,6 +126,13 @@ def _suffix(image: Image, base: Image) -> list[Layer]:
     env = _env(runtime)
     if Path(env.get("NOMAD_CACHE", str(CACHE))) != CACHE:
         raise ValueError(f"Incompatible base layout. Expected NOMAD_CACHE={CACHE}")
+    if PACKAGE_LABEL in (runtime.get("Labels") or {}) or any(
+        layer.annotation(TYPE) == "package" for layer in layers
+    ):
+        if Path(env.get("UV_CACHE_DIR", str(PACKAGES.parent))) != PACKAGES.parent:
+            raise ValueError(
+                f"Incompatible base layout. Expected UV_CACHE_DIR={PACKAGES.parent}"
+            )
     for key in ("Entrypoint", "Cmd", "User", "WorkingDir"):
         if runtime.get(key) != original.get(key):
             raise ValueError(f"Runtime {key} differs from the common base")
@@ -158,21 +174,50 @@ def _payload(
     return cache[key]
 
 
-def add_weights(
-    images: Images,
-    src: str,
-    dst: str,
-    serving: Serving = Serving(),
-    weights_root: Path = Path("."),
-) -> str:
-    """Recover the group from Bake. No caller-supplied server config is needed."""
-    image_uri(dst, destination=True)
+def _members(layer: Layer) -> dict[str, str]:
+    if (
+        layer.annotation(TYPE) != "package"
+        or layer.annotation(LAYOUT) != str(PACKAGES)
+        or layer.annotation(ENV) is not None
+    ):
+        raise ValueError("Incompatible package layer layout")
+    members = json.loads(layer.annotation(MEMBERS) or "null")
+    if (
+        not isinstance(members, dict)
+        or not members
+        or not all(
+            re.fullmatch(r"[a-z0-9]{24}", name)
+            and isinstance(digest, str)
+            and re.fullmatch(r"[a-f0-9]{64}", digest)
+            for name, digest in members.items()
+        )
+    ):
+        raise ValueError("Expected content-addressed uv package directories and hashes")
+    return members
+
+
+def _split_packages(images: Images, layer: Layer) -> list[Layer]:
+    return [
+        part.with_annotation(TYPE, "package")
+        .with_annotation(LAYOUT, str(PACKAGES))
+        .with_annotation(MEMBERS, canonical(members).decode().strip())
+        for members, part in images.split_directories(layer, PACKAGES, SPLIT_THRESHOLD)
+    ]
+
+
+@dataclass
+class _Baked:
+    image: Image
+    base: Image
+    config: Layer
+    packages: list[Layer]
+    env: Layer
+
+
+def _baked(images: Images, src: str) -> Iterator[tuple[Platform, _Baked]]:
     source = images.pull(src)
     base_ref = None
-    cache = {}
-    payload = None
-    sources = None
-    environments = {}
+    split_cache = {}
     for platform in source.platforms:
         image = source.resolve(platform)
         labels = _runtime(image).get("Labels") or {}
@@ -188,11 +233,55 @@ def add_weights(
             raise ValueError("Platforms were built from different bases")
         common = base.resolve(platform)
         suffix = _suffix(image, common)
-        if len(suffix) != 2 or any(layer.annotation(TYPE) for layer in suffix):
+        layout = labels.get(PACKAGE_LABEL)
+        if (
+            len(suffix) < 2
+            or suffix[0].annotation(TYPE)
+            or suffix[-1].annotation(TYPE)
+            or (layout is None and len(suffix) != 2)
+            or (layout is not None and layout != str(PACKAGES))
+        ):
             raise ValueError(
-                "Expected exactly two unannotated config and environment layers after the base"
+                "Expected baked config, optional uv archives and environment after the base"
             )
-        cfg, env = suffix
+        cfg, *packages, env = suffix
+        if len(packages) == 1 and packages[0].annotation(TYPE) is None:
+            raw = packages[0]
+            key = (raw.digest, raw.diff_id, raw.media_type, raw.size)
+            if key not in split_cache:
+                split_cache[key] = _split_packages(images, raw)
+            packages = split_cache[key]
+        for layer in packages:
+            _members(layer)
+        yield platform, _Baked(image, common, cfg, packages, env)
+
+
+def split(images: Images, src: str, dst: str) -> str:
+    """Keep the baked labels and venv intact for a later add-weights job."""
+    image_uri(dst, destination=True)
+    output = ImageIndex()
+    for platform, baked in _baked(images, src):
+        layers = [*baked.base.layers, baked.config, *baked.packages, baked.env]
+        output.insert(platform, baked.image.with_layers(layers))
+    return images.push(dst, output)
+
+
+def add_weights(
+    images: Images,
+    src: str,
+    dst: str,
+    serving: Serving = Serving(),
+    weights_root: Path = Path("."),
+) -> str:
+    """Recover the group from Bake. No caller-supplied server config is needed."""
+    image_uri(dst, destination=True)
+    cache = {}
+    payload = None
+    sources = None
+    environments = dict(_baked(images, src))
+    for platform, baked in environments.items():
+        labels = _runtime(baked.image)["Labels"]
+        cfg = baked.config
         data = _payload(images, cfg, cache)
         uris = {
             key.removeprefix(SOURCE_PREFIX): value
@@ -202,7 +291,6 @@ def add_weights(
         if payload is not None and (data != payload or sources != uris):
             raise ValueError(f"Different Bake configurations on {platform}")
         payload, sources = data, uris
-        environments[platform] = (common, cfg, env)
 
     if payload is None or sources is None:
         raise ValueError("Source has no runnable platforms")
@@ -238,16 +326,15 @@ def add_weights(
     )
     weights = [_weight(spec, name, env_id) for name, spec in specs.items()]
     output = ImageIndex()
-    for platform, (common, cfg, layer) in environments.items():
-        config = relocated or serving.layer(cfg, env_id)
+    for platform, baked in environments.items():
+        config = relocated or serving.layer(baked.config, env_id)
         env = (
-            layer.with_annotation(TYPE, "env")
+            baked.env.with_annotation(TYPE, "env")
             .with_annotation(ENV, env_id)
             .with_annotation(LAYOUT, str(VENV))
         )
-        output.insert(
-            platform, serving.configure(common.append_layers([config, env, *weights]))
-        )
+        layers = [*baked.packages, env, *weights, config]
+        output.insert(platform, serving.configure(baked.base.append_layers(layers)))
     return images.push(dst, output)
 
 
@@ -269,26 +356,34 @@ class _Composition:
     settings: dict | None = None
     tools: dict[str, dict] = field(default_factory=dict)
     definitions: dict[str, dict] = field(default_factory=dict)
+    packages: dict[str, Layer] = field(default_factory=dict)
+    archives: dict[str, str] = field(default_factory=dict)
     environments: dict[str, Layer] = field(default_factory=dict)
     weights: dict[str, Layer] = field(default_factory=dict)
     owners: dict[str, tuple[str, str]] = field(default_factory=dict)
     package_dirs: dict[Path, str] = field(default_factory=dict)
 
-    def _assign(self, key: str, layer: Layer, *, env: bool):
-        kind = "env" if env else "weights"
-        table = self.environments if env else self.weights
+    def _assign(self, table: dict[str, Layer], key: str, layer: Layer):
+        kind = layer.annotation(TYPE)
+        assert kind is not None
         if self.owners.setdefault(layer.digest, (kind, key)) != (kind, key):
             raise ValueError(f"Conflicting layer semantics for {layer.digest}")
         if key in table and not _compatible(table[key], layer):
             raise ValueError(f"Conflicting {kind} layers for {key}")
         table[key] = layer
 
+    def _package(self, layer: Layer):
+        members = _members(layer)
+        for name, digest in members.items():
+            if self.archives.setdefault(name, digest) != digest:
+                raise ValueError(f"Conflicting package contents at {PACKAGES / name}")
+        self._assign(self.packages, ",".join(sorted(members)), layer)
+
     def include(self, image: Image, images: Images, cache: dict):
         if image.annotations.get(SCHEMA) != VERSION:
             raise ValueError("Missing or unsupported Nomad image schema")
         if self.base is None:
-            # The config descriptor is the boundary between the common base
-            # and the Nomad layers. Compare every following image to that prefix.
+            # All Nomad descriptor types follow the unmodified base prefix.
             layers = image.layers
             start = next(
                 (i for i, layer in enumerate(layers) if layer.annotation(TYPE)),
@@ -297,20 +392,26 @@ class _Composition:
             self.base = image.with_layers(layers[:start])
         layers = _suffix(image, self.base)
         config_path = _env(_runtime(image)).get("NOMAD_SERVE_CONFIG")
+        # Early schema-1 images put the config directly above the base.
+        if layers and layers[0].annotation(TYPE) == "config":
+            layers.append(layers.pop(0))
         if (
             len(layers) < 3
-            or layers[0].annotation(TYPE) != "config"
+            or layers[-1].annotation(TYPE) != "config"
             or not config_path
             or not Path(config_path).is_absolute()
-            or layers[0].annotation(PATH) != config_path
+            or layers[-1].annotation(PATH) != config_path
         ):
             raise ValueError("Expected Nomad configuration layer and path")
-        cfg, *remaining = layers
+        *remaining, cfg = layers
         envs = {}
         weights = {}
         for layer in remaining:
             key = layer.annotation(ENV)
             kind = layer.annotation(TYPE)
+            if kind == "package" and not envs:
+                self._package(layer)
+                continue
             if not key:
                 raise ValueError("Missing environment identifier")
             if kind == "env" and not weights:
@@ -388,13 +489,13 @@ class _Composition:
             used.add(key)
             if self.definitions.setdefault(name, entry) != entry:
                 raise ValueError(f"Conflicting model definitions for {name}")
-            self._assign(name, weight, env=False)
+            self._assign(self.weights, name, weight)
         if weights or used != set(envs):
             raise ValueError(
                 "Configuration does not cover all environment and weight layers"
             )
         for key, layer in envs.items():
-            self._assign(key, layer, env=True)
+            self._assign(self.environments, key, layer)
 
     def payload(self) -> bytes:
         if self.settings is None:
@@ -408,8 +509,10 @@ class _Composition:
         )
 
     def layers(self) -> list[Layer]:
-        return [self.environments[k] for k in sorted(self.environments)] + [
-            self.weights[k] for k in sorted(self.weights)
+        return [
+            table[key]
+            for table in (self.packages, self.environments, self.weights)
+            for key in sorted(table)
         ]
 
 
@@ -439,6 +542,6 @@ def merge(
         ):
             raise ValueError(f"Inconsistent models, settings or weights on {platform}")
         assert parts.base is not None
-        image = parts.base.append_layers([merged, *parts.layers()])
+        image = parts.base.append_layers([*parts.layers(), merged])
         output.insert(platform, serving.configure(image))
     return images.push(dst, output)

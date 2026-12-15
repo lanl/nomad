@@ -111,6 +111,11 @@ class Images:
     def read_layer_file(self, layer: Layer, path: str) -> bytes:
         return self.client.read_layer_file(layer, path)
 
+    def split_directories(
+        self, layer: Layer, directory: Path, threshold: int
+    ) -> list[tuple[dict[str, str], Layer]]:
+        return self.client.split_directories(layer, directory, threshold)
+
     def pull(self, ref: str) -> ImageIndex:
         if image_uri(ref).startswith("docker://"):
             digest = pin(ref).split("@")[1]

@@ -31,7 +31,7 @@ use walkdir::WalkDir;
 type Hashing<W> = HashWriter<Sha256, W>;
 type Tar = Builder<Hashing<GzEncoder<Hashing<BufWriter<NamedTempFile>>>>>;
 
-fn create(populate: impl FnOnce(&mut Tar) -> Result<()>) -> Result<Layer> {
+pub(crate) fn create(populate: impl FnOnce(&mut Tar) -> Result<()>) -> Result<Layer> {
     let out = Hashing::new(BufWriter::new(NamedTempFile::new()?));
     let gzip = GzBuilder::new()
         .mtime(0)
@@ -56,7 +56,7 @@ fn create(populate: impl FnOnce(&mut Tar) -> Result<()>) -> Result<Layer> {
     })
 }
 
-fn validate(path: &Path) -> Result<()> {
+pub(crate) fn validate(path: &Path) -> Result<()> {
     let name = path.to_str().context("non-UTF-8 archive path")?;
     ensure!(
         !name.contains(['\\', '\0'])
@@ -190,18 +190,21 @@ pub fn directory(
     })
 }
 
-/// Read only the requested regular file. Never unpack paths from the registry.
-pub fn read_file(file: impl Read, media_type: &str, path: &str) -> Result<Vec<u8>> {
-    let path = Path::new(path.strip_prefix('/').unwrap_or(path));
-    validate(path)?;
+pub(crate) fn decode<'a>(file: impl Read + 'a, media_type: &str) -> Result<Box<dyn Read + 'a>> {
     let reader = BufReader::new(file);
-    let decoded: Box<dyn Read + '_> = match media_type {
+    Ok(match media_type {
         IMAGE_LAYER_GZIP_MEDIA_TYPE => Box::new(MultiGzDecoder::new(reader)),
         IMAGE_LAYER_MEDIA_TYPE => Box::new(reader),
         "application/vnd.oci.image.layer.v1.tar+zstd" => Box::new(zstd::Decoder::new(reader)?),
         _ => anyhow::bail!("unsupported compression: {media_type}"),
-    };
-    let mut archive = Archive::new(decoded);
+    })
+}
+
+/// Read only the requested regular file. Never unpack paths from the registry.
+pub fn read_file(file: impl Read, media_type: &str, path: &str) -> Result<Vec<u8>> {
+    let path = Path::new(path.strip_prefix('/').unwrap_or(path));
+    validate(path)?;
+    let mut archive = Archive::new(decode(file, media_type)?);
     let mut result = None;
     for entry in archive.entries()? {
         let mut entry = entry?;

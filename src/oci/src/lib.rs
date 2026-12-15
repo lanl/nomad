@@ -4,6 +4,7 @@ mod client;
 mod image;
 mod index;
 mod layer;
+mod split;
 
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};

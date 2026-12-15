@@ -80,6 +80,16 @@ def bake(
         )
 
 
+@app.command()
+def split(src_image: str, dst_image: str):
+    """Split large uv archives in a baked image. add-weights also does this automatically."""
+    with _errors():
+        images = Images()
+        from .compose import split as publish
+
+        typer.echo(publish(images, src_image, dst_image))
+
+
 @app.command("add-weights")
 def add_weights(
     src_image: Annotated[str, typer.Option("--src-image", help=_IMAGE)],
