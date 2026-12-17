@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import types
-from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,49 +12,71 @@ import pytest
 import torch
 import yaml
 from fastmcp import FastMCP
-from pydantic import BaseModel
 
 from nomad.config import ServerConfig, TorchModuleConfig
-from nomad.fm_base_tool import TorchModuleTool
 from nomad.model_cards import ModelCardLocator
+from nomad.model_rpc import RemoteModel
 from nomad.reload import ConfigReloader
 from nomad.tool_search import register_search_tool
 from nomad.torch_tool_manager import TorchModelToolManager
 
-
-class AddInput(BaseModel):
-    value: int
-
-
-class AddOutput(BaseModel):
-    value: int
+_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "integer"}},
+    "required": ["value"],
+}
 
 
-class AddModule(torch.nn.Module):
-    def __init__(self, increment: int) -> None:
-        super().__init__()
-        self.increment = increment
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x + self.increment
+@dataclass(frozen=True)
+class FakeEnvironment:
+    checksum: str = "test-env"
 
 
-class AddTool(TorchModuleTool[AddInput, AddOutput, torch.Tensor, torch.Tensor]):
-    args_schema: type[AddInput] = AddInput
-    output_schema: type[AddOutput] = AddOutput
-    description: str = "Add a constant."
+class FakeProcess:
+    """Stands in for a model subprocess; adds the increment encoded in the source."""
 
-    @classmethod
-    def from_pretrained(cls, name_or_path: str, **kwargs: Any) -> AddTool:
-        increment = int(str(name_or_path).rsplit("+", 1)[-1])
-        return cls(fm=AddModule(increment), device=torch.device("cpu"))
+    created: list[FakeProcess] = []
+    # Set to block ``run_batch`` until released, to hold a batch in flight.
+    gate: threading.Event | None = None
+    started: threading.Event | None = None
 
-    def preprocess(self, input: Sequence[AddInput]) -> torch.Tensor:
-        return torch.tensor([[item.value] for item in input], dtype=torch.float32)
+    def __init__(self, environment, *, timeout_seconds=None) -> None:
+        self.environment = environment
+        self.alive = True
+        self.pid = len(self.created) + 1
+        self.requests: list[str] = []
+        self.loaded: str | None = None
+        self.created.append(self)
 
-    def postprocess(self, model_output: torch.Tensor):
-        for value in model_output.squeeze(-1):
-            yield AddOutput(value=int(value.item()))
+    def load(self, remote: RemoteModel, device: str) -> dict[str, Any]:
+        self.loaded = remote.name
+        return {}
+
+    def run_batch(self, remote, device, inputs, *, batch_size):
+        if self.started is not None:
+            self.started.set()
+        if self.gate is not None:
+            assert self.gate.wait(timeout=2)
+        increment = int(remote.source.rsplit("+", 1)[-1])
+        return [{"value": item["value"] + increment} for item in inputs]
+
+    def request(self, method: str, params=None):
+        self.requests.append(method)
+        if method == "unload":
+            self.loaded = None
+        return None
+
+    def close(self) -> None:
+        self.alive = False
+
+
+@pytest.fixture(autouse=True)
+def fake_model_process(monkeypatch):
+    FakeProcess.created = []
+    FakeProcess.gate = None
+    FakeProcess.started = None
+    monkeypatch.setattr("nomad.torch_tool_manager.ModelProcess", FakeProcess)
+    return FakeProcess
 
 
 def _model(name: str, increment: int, **extra: Any) -> dict[str, Any]:
@@ -95,23 +118,26 @@ class LoadLog(list[str]):
 
 @pytest.fixture()
 def load_log(monkeypatch) -> LoadLog:
-    """Route model loading through :class:`AddTool` and record loads."""
+    """Build fake remote models instead of inspecting real environments."""
     loads = LoadLog()
     failing = loads.failing
 
-    def build_tool(self: ServerConfig, fmod: TorchModuleConfig, **_: Any):
+    def build_remote(self: ServerConfig, fmod: TorchModuleConfig) -> RemoteModel:
         loads.append(fmod.key)
         if fmod.name_or_path in failing:
             raise RuntimeError(f"cannot load {fmod.name_or_path}")
-        tool = AddTool.from_pretrained(fmod.name_or_path)
-        tool.name = fmod.tool_name
-        return tool
+        return RemoteModel(
+            environment=FakeEnvironment(),  # type: ignore[arg-type]
+            model_class=fmod.model_class,
+            source=fmod.name_or_path,
+            name=fmod.tool_name or fmod.name_or_path,
+            description=f"{fmod.key} tool",
+            batch_size=1,
+            args_schema=_SCHEMA,
+            output_schema=_SCHEMA,
+        )
 
-    def resolve_source(self: TorchModuleConfig, *, base_dir=None):
-        return self.name_or_path
-
-    monkeypatch.setattr(ServerConfig, "build_tool", build_tool)
-    monkeypatch.setattr(TorchModuleConfig, "resolve_source", resolve_source)
+    monkeypatch.setattr(ServerConfig, "build_remote", build_remote)
     return loads
 
 
@@ -128,10 +154,10 @@ class Harness:
         self.locator = ModelCardLocator()
         names: dict[str, str] = {}
         for fmod in config.fmod_models:
-            tool = config.build_tool(fmod)
-            self.manager.register_tool(tool.name, tool, source=fmod.name_or_path)
-            self.locator.register(tool.name, fmod.name_or_path)
-            names[fmod.key] = tool.name
+            remote = config.build_remote(fmod)
+            self.manager.register_remote_tool(remote)
+            self.locator.register(remote.name, Path(remote.source))
+            names[fmod.key] = remote.name
         self.manager.add_to_fastmcp(self.server)
         for tool_config in config.tools:
             tool_config.add_to_fastmcp(self.server)
@@ -221,32 +247,28 @@ async def test_removal_unadvertises_before_manager_teardown(make_harness, monkey
     assert h.manager.tool_names == []
 
 
-async def test_inflight_call_completes_while_tool_is_removed(make_harness):
+async def test_inflight_call_completes_while_tool_is_removed(
+    make_harness, fake_model_process
+):
     h = make_harness({"fmod_models": [_model("slow", 1)]})
-    tool = h.manager._tools["slow"].tool
-    started = asyncio.Event()
-    release = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    real_forward = tool.fm.forward
+    fake_model_process.started = threading.Event()
+    fake_model_process.gate = threading.Event()
 
-    def blocking_forward(x):
-        loop.call_soon_threadsafe(started.set)
-        asyncio.run_coroutine_threadsafe(release.wait(), loop).result(timeout=2)
-        return real_forward(x)
-
-    tool.fm.forward = blocking_forward
     call = asyncio.create_task(h.call("slow", value=1))
-    await asyncio.wait_for(started.wait(), 1)
+    assert await asyncio.to_thread(fake_model_process.started.wait, 1)
 
     reload_task = asyncio.create_task(h.update({"fmod_models": []}))
     await asyncio.sleep(0.05)
+    # No longer advertised, but removal waits for the running batch.
     assert await h.tool_names() == set()
     assert not reload_task.done()
 
-    release.set()
+    fake_model_process.gate.set()
     assert await asyncio.wait_for(call, 2) == {"value": 2}
     await asyncio.wait_for(reload_task, 2)
     assert h.manager.tool_names == []
+    # The worker was told to drop the model.
+    assert fake_model_process.created[0].loaded is None
 
 
 async def test_changed_model_is_swapped(make_harness, load_log):
@@ -367,16 +389,6 @@ async def test_tool_manager_is_reconfigured_in_place(make_harness, monkeypatch):
     assert manager._max_pending_per_tool == 3
     assert manager.tool_names == ["one"]
     assert await h.call("one", value=1) == {"value": 2}
-
-
-async def test_tool_manager_enable_toggle_requires_restart(make_harness, caplog):
-    h = make_harness({})
-
-    await h.update({"tool_manager": {"enabled": False}})
-
-    assert "requires a restart" in caplog.text
-    # Not applied, so it is still reported on the next reload.
-    assert h.reloader.config.tool_manager.enabled is True
 
 
 async def test_invalid_config_keeps_state(make_harness, caplog):

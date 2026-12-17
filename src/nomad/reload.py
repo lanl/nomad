@@ -22,7 +22,7 @@ from .tool_search import (
 )
 
 if TYPE_CHECKING:
-    from .fm_base_tool import TorchModuleTool
+    from .model_rpc import RemoteModel
     from .torch_tool_manager import TorchModelToolManager
 
 LOGGER = logging.getLogger(__name__)
@@ -182,14 +182,9 @@ class ConfigReloader:
             telemetry_config = new_config.telemetry
 
         if diff.tool_manager_changed:
-            if new_config.tool_manager.enabled != current.tool_manager.enabled:
-                LOGGER.warning(
-                    "Enabling or disabling the tool manager requires a restart"
-                )
-            else:
-                await self.manager.reconfigure(new_config.tool_manager)
-                tool_manager_config = new_config.tool_manager
-                LOGGER.info("Reconfigured tool manager")
+            await self.manager.reconfigure(new_config.tool_manager)
+            tool_manager_config = new_config.tool_manager
+            LOGGER.info("Reconfigured tool manager")
 
         live_models = current.models_by_key()
         new_models = new_config.models_by_key()
@@ -200,13 +195,13 @@ class ConfigReloader:
 
         for key in sorted(diff.changed_models | diff.added_models):
             fmod = new_models[key]
-            loaded = await self._load_model(new_config, fmod)
-            if loaded is None:
+            remote = await self._load_model(new_config, fmod)
+            if remote is None:
                 continue
             if key in diff.changed_models:
                 await self._remove_model(key)
                 live_models.pop(key, None)
-            if self._add_model(key, *loaded):
+            if self._add_model(key, remote):
                 live_models[key] = fmod
 
         live_tools = self._apply_regular_tools(current, new_config, diff)
@@ -230,35 +225,26 @@ class ConfigReloader:
         self,
         config: ServerConfig,
         fmod: TorchModuleConfig,
-    ) -> tuple[TorchModuleTool, str | Path] | None:
-        def _load() -> tuple[TorchModuleTool, str | Path]:
-            tool = config.build_tool(fmod)
-            source = fmod.resolve_source(base_dir=config.context_dir)
-            return tool, source
-
+    ) -> RemoteModel | None:
+        # Builds the model's environment and inspects it in a subprocess, which
+        # can take a while, so keep it off the event loop.
         LOGGER.info("Loading torch model '%s'", fmod.key)
         try:
-            return await asyncio.to_thread(_load)
+            return await asyncio.to_thread(config.build_remote, fmod)
         except Exception:
             LOGGER.exception("Failed to load torch model: `%s`", fmod.key)
             return None
 
-    def _add_model(
-        self,
-        key: str,
-        tool: TorchModuleTool,
-        source: str | Path,
-    ) -> bool:
-        name = tool.name
-        assert name is not None
+    def _add_model(self, key: str, remote: RemoteModel) -> bool:
+        name = remote.name
         try:
-            self.manager.register_tool(name, tool, source=source)
+            self.manager.register_remote_tool(remote)
         except Exception:
             LOGGER.exception("Failed to register torch model: `%s`", key)
             return False
         # Only advertise once the manager can serve it.
         self.server.add_tool(self.manager.fastmcp_tool(name))
-        self.card_locator.register(name, source)
+        self.card_locator.register(name, Path(remote.source))
         self._model_tool_names[key] = name
         LOGGER.info("Added tool '%s'", name)
         return True

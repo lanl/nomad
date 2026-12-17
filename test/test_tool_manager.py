@@ -475,6 +475,36 @@ async def test_tool_execution_does_not_block_event_loop(dummy_tool_factory):
 
 
 @pytest.mark.asyncio()
+async def test_manager_close_releases_inflight_and_queued_callers(dummy_tool_factory):
+    manager = TorchModelToolManager(device_provider=lambda: [torch.device("cpu")])
+    forward_started = threading.Event()
+    forward_release = threading.Event()
+    tool = dummy_tool_factory(
+        label="close-pending",
+        forward_started=forward_started,
+        forward_release=forward_release,
+    )
+    manager.register_tool(
+        "close-pending",
+        tool,
+        source=DummyTool.clone_sources["close-pending"],
+    )
+
+    inflight = asyncio.create_task(manager.call_tool("close-pending", {"value": 1}))
+    assert await asyncio.to_thread(forward_started.wait, 1.0)
+    queued = asyncio.create_task(manager.call_tool("close-pending", {"value": 2}))
+    await asyncio.sleep(0)
+
+    close = asyncio.create_task(manager.aclose())
+    for call in (inflight, queued):
+        with pytest.raises(RuntimeError, match="TorchModelToolManager is closed"):
+            await asyncio.wait_for(call, timeout=1.0)
+
+    forward_release.set()
+    await asyncio.wait_for(close, timeout=1.0)
+
+
+@pytest.mark.asyncio()
 async def test_tool_device_load_does_not_block_event_loop(dummy_tool_factory):
     device = make_accelerator_device(0)
     manager = TorchModelToolManager(device_provider=lambda: [device])
@@ -1215,4 +1245,66 @@ async def test_reconfigure_rejects_invalid_config_without_changes():
     with pytest.raises(ValueError):
         await manager.reconfigure(bad)
     assert manager._max_pending_per_tool == 2
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_unregister_remote_tool_unloads_it_from_worker(monkeypatch):
+    from dataclasses import dataclass
+
+    from nomad.model_rpc import RemoteModel
+
+    @dataclass(frozen=True)
+    class Env:
+        checksum: str = "env"
+
+    workers = []
+
+    class FakeProcess:
+        def __init__(self, environment, *, timeout_seconds=None):
+            self.environment = environment
+            self.alive = True
+            self.pid = 1
+            self.requests: list[str] = []
+            workers.append(self)
+
+        def load(self, remote, device):
+            return {}
+
+        def run_batch(self, remote, device, inputs, *, batch_size):
+            return [{"value": item["value"] + 1} for item in inputs]
+
+        def request(self, method, params=None):
+            self.requests.append(method)
+
+        def close(self):
+            self.alive = False
+
+    monkeypatch.setattr("nomad.torch_tool_manager.ModelProcess", FakeProcess)
+    schema = {"type": "object", "properties": {"value": {"type": "integer"}}}
+    manager = _cpu_manager()
+    manager.register_remote_tool(
+        RemoteModel(
+            environment=Env(),  # type: ignore[arg-type]
+            model_class="fixture.Tool",
+            source="remote",
+            name="remote",
+            description="remote",
+            batch_size=1,
+            args_schema=schema,
+            output_schema=schema,
+        )
+    )
+    assert await manager.call_tool("remote", {"value": 1}) == {"value": 2}
+    slot = manager._device_slots[0]
+    assert slot.worker_tool == "remote"
+
+    await manager.unregister_tool("remote")
+
+    assert manager.tool_names == []
+    assert workers[0].requests[-2:] == ["offload", "unload"]
+    # The worker process is kept for reuse; only the model was dropped.
+    assert slot.worker is workers[0] and workers[0].alive
+    assert slot.worker_tool is None
+    assert slot.current_tool is None and not slot.busy
     await manager.aclose()
