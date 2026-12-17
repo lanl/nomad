@@ -4,7 +4,6 @@ import logging
 import os
 import sys
 from collections.abc import AsyncIterator, Sequence
-from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
@@ -29,7 +28,6 @@ from .model_cards import ModelCardLocator, register_model_card_tool
 from .otel import configure_otel, shutdown_otel
 from .reload import ConfigReloader
 from .tool_search import ToolSearchCatalog, register_search_tool
-from .tool_search import register_search_tool
 from .torch_tool_manager import TorchModelToolManager
 
 LogLevelName = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
