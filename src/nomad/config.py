@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import pkgutil
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -120,6 +120,11 @@ class TorchModuleConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+    @property
+    def key(self) -> str:
+        """Stable identity of this entry across config reloads."""
+        return self.tool_name or self.name_or_path
 
     @field_validator("env")
     @classmethod
@@ -416,6 +421,55 @@ class SearchToolConfig(BaseModel):
     """Factors controlling search result rankings."""
 
 
+@dataclass(frozen=True, slots=True)
+class ServerConfigDiff:
+    """Differences between two :class:`ServerConfig` instances.
+
+    Model entries are keyed by :attr:`TorchModuleConfig.key` and regular tools
+    by :attr:`ToolConfig.name`. An entry is *changed* when its key is present in
+    both configs but any of its settings differ.
+    """
+
+    added_models: frozenset[str] = frozenset()
+    removed_models: frozenset[str] = frozenset()
+    changed_models: frozenset[str] = frozenset()
+    added_tools: frozenset[str] = frozenset()
+    removed_tools: frozenset[str] = frozenset()
+    changed_tools: frozenset[str] = frozenset()
+    tool_manager_changed: bool = False
+    search_tool_changed: bool = False
+    telemetry_changed: bool = False
+
+    @property
+    def tools_changed(self) -> bool:
+        """Whether any model or regular tool entry was added, removed, or changed."""
+        return bool(
+            self.added_models
+            or self.removed_models
+            or self.changed_models
+            or self.added_tools
+            or self.removed_tools
+            or self.changed_tools
+        )
+
+    def __bool__(self) -> bool:
+        return (
+            self.tools_changed
+            or self.tool_manager_changed
+            or self.search_tool_changed
+            or self.telemetry_changed
+        )
+
+
+def _diff_entries(
+    old: dict[str, BaseModel], new: dict[str, BaseModel]
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    added = frozenset(new.keys() - old.keys())
+    removed = frozenset(old.keys() - new.keys())
+    changed = frozenset(key for key in old.keys() & new.keys() if old[key] != new[key])
+    return added, removed, changed
+
+
 class ServerConfig(BaseModel):
     """Top-level configuration consumed by ``nomad serve``."""
 
@@ -449,6 +503,34 @@ class ServerConfig(BaseModel):
                 "Use 'search_tool.expose' instead."
             )
         return values
+
+    def models_by_key(self) -> dict[str, TorchModuleConfig]:
+        """Model entries keyed by :attr:`TorchModuleConfig.key`."""
+        return {fmod.key: fmod for fmod in self.fmod_models}
+
+    def tools_by_name(self) -> dict[str, ToolConfig]:
+        """Regular tool entries keyed by their MCP tool name."""
+        return {tool.name: tool for tool in self.tools if tool.name is not None}
+
+    def diff(self, other: ServerConfig) -> ServerConfigDiff:
+        """Describe what changes when moving from this config to ``other``."""
+        added_models, removed_models, changed_models = _diff_entries(
+            self.models_by_key(), other.models_by_key()
+        )
+        added_tools, removed_tools, changed_tools = _diff_entries(
+            self.tools_by_name(), other.tools_by_name()
+        )
+        return ServerConfigDiff(
+            added_models=added_models,
+            removed_models=removed_models,
+            changed_models=changed_models,
+            added_tools=added_tools,
+            removed_tools=removed_tools,
+            changed_tools=changed_tools,
+            tool_manager_changed=self.tool_manager != other.tool_manager,
+            search_tool_changed=self.search_tool != other.search_tool,
+            telemetry_changed=self.telemetry != other.telemetry,
+        )
 
     def instantiate_model(
         self, fmod: TorchModuleConfig, **overrides

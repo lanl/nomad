@@ -740,3 +740,102 @@ def test_server_config_from_file_resolves_python_from_config_dir(
 
     assert isinstance(environment, ExistingEnvironment)
     assert environment.python == tmp_path.resolve() / "envs/yoke/bin/python"
+
+
+# ----------------------------------------------------------------------
+# ServerConfig.diff
+# ----------------------------------------------------------------------
+def _server_config(**data) -> ServerConfig:
+    return ServerConfig.model_validate(data)
+
+
+def _fmod(name_or_path: str, **extra) -> dict:
+    return {"model_class": "pkg.Model", "name_or_path": name_or_path, **extra}
+
+
+def test_diff_identical_configs_is_empty():
+    data = {
+        "fmod_models": [_fmod("hf://org/a")],
+        "tools": ["math.sqrt"],
+    }
+    diff = _server_config(**data).diff(_server_config(**data))
+    assert not diff
+    assert not diff.tools_changed
+
+
+def test_diff_detects_added_removed_and_changed_models():
+    old = _server_config(
+        fmod_models=[
+            _fmod("hf://org/keep"),
+            _fmod("hf://org/drop"),
+            _fmod("hf://org/edit", batch_size=2),
+            _fmod("hf://org/extra", tool_name="named", custom=1),
+        ]
+    )
+    new = _server_config(
+        fmod_models=[
+            _fmod("hf://org/keep"),
+            _fmod("hf://org/edit", batch_size=4),
+            # Extra (model-specific) fields count as changes too.
+            _fmod("hf://org/extra", tool_name="named", custom=2),
+            _fmod("hf://org/new"),
+        ]
+    )
+
+    diff = old.diff(new)
+
+    assert diff.added_models == {"hf://org/new"}
+    assert diff.removed_models == {"hf://org/drop"}
+    assert diff.changed_models == {"hf://org/edit", "named"}
+    assert diff.tools_changed
+    assert not diff.tool_manager_changed
+
+
+def test_diff_keys_models_by_tool_name():
+    old = _server_config(fmod_models=[_fmod("hf://org/v1", tool_name="model")])
+    new = _server_config(fmod_models=[_fmod("hf://org/v2", tool_name="model")])
+
+    diff = old.diff(new)
+
+    assert diff.changed_models == {"model"}
+    assert not diff.added_models and not diff.removed_models
+
+
+def test_diff_detects_regular_tool_changes():
+    old = _server_config(
+        tools=[
+            "math.sqrt",
+            "math.floor",
+            {"tool": "math.ceil", "name": "ceil", "tool_kwargs": None},
+        ]
+    )
+    new = _server_config(
+        tools=[
+            "math.sqrt",
+            {"tool": "math.trunc", "name": "ceil"},
+            "math.fabs",
+        ]
+    )
+
+    diff = old.diff(new)
+
+    assert diff.added_tools == {"fabs"}
+    assert diff.removed_tools == {"floor"}
+    assert diff.changed_tools == {"ceil"}
+
+
+def test_diff_detects_section_changes():
+    old = _server_config()
+    new = _server_config(
+        tool_manager={"idle_seconds": 1.0},
+        search_tool={"expose": True},
+        telemetry={"service_name": "other"},
+    )
+
+    diff = old.diff(new)
+
+    assert diff
+    assert not diff.tools_changed
+    assert diff.tool_manager_changed
+    assert diff.search_tool_changed
+    assert diff.telemetry_changed

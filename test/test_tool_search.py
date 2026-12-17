@@ -229,3 +229,71 @@ async def test_tool_index_code_payload_uses_configured_wrapper_package():
     payload = await index.search_code_payload(query="add")
 
     assert payload[0]["python_import_path"] == "custom_tools.dummy.add_numbers"
+
+
+@pytest.mark.asyncio
+async def test_search_catalog_invalidate_picks_up_new_tools():
+    server = FastMCP("test")
+
+    def add_numbers(a: int, b: int) -> int:
+        return a + b
+
+    server.add_tool(add_numbers)
+    catalog = tool_search.register_search_tool(
+        server, search_config=SearchToolConfig(expose=True)
+    )
+    search_tool = await server.get_tool("search_tools")
+
+    def names(results):
+        return {item["name"] for item in results}
+
+    assert names(await search_tool.fn(query=None, limit=None)) == {"add_numbers"}
+
+    def multiply_numbers(a: int, b: int) -> int:
+        return a * b
+
+    server.add_tool(multiply_numbers)
+    # Stale until invalidated.
+    assert names(await search_tool.fn(query=None, limit=None)) == {"add_numbers"}
+
+    catalog.invalidate()
+    assert names(await search_tool.fn(query=None, limit=None)) == {
+        "add_numbers",
+        "multiply_numbers",
+    }
+
+    server.local_provider.remove_tool("add_numbers")
+    catalog.invalidate()
+    assert names(await search_tool.fn(query=None, limit=None)) == {"multiply_numbers"}
+
+
+@pytest.mark.asyncio
+async def test_search_catalog_update_config_rebuilds_engine():
+    server = FastMCP("test")
+
+    def add_numbers(a: int, b: int) -> int:
+        return a + b
+
+    server.add_tool(add_numbers)
+    catalog = tool_search.register_search_tool(
+        server, search_config=SearchToolConfig(expose=True)
+    )
+    first = await catalog.engine()
+    assert await catalog.engine() is first
+
+    new_config = SearchToolConfig(expose=True, candidate_limit=3)
+    catalog.update_config(new_config)
+
+    rebuilt = await catalog.engine()
+    assert rebuilt is not first
+    assert catalog.config is new_config
+    assert rebuilt._config is new_config
+
+
+def test_unregister_search_tool_removes_it():
+    server = FastMCP("test")
+    tool_search.register_search_tool(
+        server, search_config=SearchToolConfig(expose=True)
+    )
+    tool_search.unregister_search_tool(server)
+    assert asyncio.run(server.list_tools()) == []

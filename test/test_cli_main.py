@@ -1460,3 +1460,49 @@ def test_nomad_cli_serve_logs_visible_devices(monkeypatch, tmp_path: Path):
     assert (
         "Visible devices: cuda:0 (NVIDIA TestGPU), cuda:1 (NVIDIA TestGPU)" in messages
     )
+
+
+def test_nomad_cli_serve_watch_hot_reloads_config(monkeypatch, tmp_path: Path):
+    import sys
+
+    tools_module = types.ModuleType("nomad_cli_watch_test_tools")
+
+    def ping() -> str:
+        return "pong"
+
+    tools_module.ping = ping
+    monkeypatch.setitem(sys.modules, tools_module.__name__, tools_module)
+
+    config_path = tmp_path / "nomad.yml"
+    config_path.write_text("tools: []\n", encoding="utf-8")
+    observed: dict[str, Any] = {}
+
+    class WatchingServer(FastMCP):
+        def run(self, *, transport, **kwargs):
+            async def _run():
+                # Enter the lifespan like a real transport would.
+                async with self._lifespan_manager():
+                    observed["before"] = {t.name for t in await self.list_tools()}
+                    config_path.write_text(
+                        f"tools: ['{tools_module.__name__}.ping']\n",
+                        encoding="utf-8",
+                    )
+                    for _ in range(100):
+                        names = {t.name for t in await self.list_tools()}
+                        if "ping" in names:
+                            break
+                        await asyncio.sleep(0.05)
+                    observed["after"] = names
+
+            asyncio.run(_run())
+
+    monkeypatch.setattr(nomad_cli, "FastMCP", WatchingServer)
+
+    result = CliRunner().invoke(
+        nomad_cli.app,
+        ["serve", str(config_path), "--transport", "stdio", "--watch"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "ping" not in observed["before"]
+    assert "ping" in observed["after"]

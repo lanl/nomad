@@ -1078,3 +1078,233 @@ def test_tool_manager_observable_metrics(dummy_tool_factory):
     assert devices[0].value == 0
     assert devices[0].attributes["device"] == "cpu"
     assert utilization == []
+
+
+# ----------------------------------------------------------------------
+# Lifecycle: unregister / reconfigure / fastmcp_tool
+# ----------------------------------------------------------------------
+def _cpu_manager(**config) -> TorchModelToolManager:
+    return TorchModelToolManager(
+        ToolManagerConfig(**config),
+        device_provider=lambda: [torch.device("cpu")],
+    )
+
+
+@pytest.mark.asyncio()
+async def test_unregister_idle_tool_removes_it(dummy_tool_factory):
+    manager = _cpu_manager()
+    tool = dummy_tool_factory(label="idle")
+    manager.register_tool("idle", tool, source=DummyTool.clone_sources["idle"])
+    assert (await manager.call_tool("idle", {"value": 1})).value == 2
+    assert manager._device_slots[0].current_tool == "idle"
+
+    await manager.unregister_tool("idle")
+
+    assert manager.tool_names == []
+    assert "idle" not in manager._inflight_by_tool
+    slot = manager._device_slots[0]
+    assert slot.current_tool is None and slot.tool is None and not slot.busy
+    with pytest.raises(KeyError):
+        await manager.call_tool("idle", {"value": 1})
+    with pytest.raises(KeyError):
+        manager.fastmcp_tool("idle")
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_unregister_unknown_tool_raises():
+    manager = _cpu_manager()
+    with pytest.raises(KeyError):
+        await manager.unregister_tool("missing")
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_unregister_drains_inflight_and_fails_queued(dummy_tool_factory):
+    started = threading.Event()
+    release = threading.Event()
+    manager = _cpu_manager()
+    tool = dummy_tool_factory(
+        label="busy",
+        batch_size=1,
+        forward_started=started,
+        forward_release=release,
+    )
+    manager.register_tool("busy", tool, source=DummyTool.clone_sources["busy"])
+
+    inflight = asyncio.create_task(manager.call_tool("busy", {"value": 1}))
+    assert await asyncio.to_thread(started.wait, 1.0)
+    queued = asyncio.create_task(manager.call_tool("busy", {"value": 2}))
+    await asyncio.sleep(0.01)
+
+    removal = asyncio.create_task(manager.unregister_tool("busy"))
+    await asyncio.sleep(0.01)
+
+    # New calls are rejected as soon as removal starts, and the queued call fails.
+    with pytest.raises(KeyError):
+        await manager.call_tool("busy", {"value": 3})
+    with pytest.raises(RuntimeError, match="unregistered"):
+        await asyncio.wait_for(queued, timeout=1.0)
+    # Removal waits for the running batch instead of corrupting it.
+    assert not removal.done()
+
+    release.set()
+    assert (await asyncio.wait_for(inflight, timeout=1.0)).value == 2
+    await asyncio.wait_for(removal, timeout=1.0)
+
+    assert manager.tool_names == []
+    assert manager._device_slots[0].current_tool is None
+    assert not manager._device_slots[0].busy
+    assert not manager._pending_tools
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_unregister_leaves_other_tools_serving(dummy_tool_factory):
+    manager = _cpu_manager()
+    tool_a = dummy_tool_factory(label="keep", increment=1)
+    tool_b = dummy_tool_factory(label="drop", increment=5)
+    manager.register_tool("keep", tool_a, source=DummyTool.clone_sources["keep"])
+    manager.register_tool("drop", tool_b, source=DummyTool.clone_sources["drop"])
+    assert (await manager.call_tool("drop", {"value": 0})).value == 5
+
+    await manager.unregister_tool("drop")
+
+    assert manager.tool_names == ["keep"]
+    assert (await manager.call_tool("keep", {"value": 1})).value == 2
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_reregister_after_unregister(dummy_tool_factory):
+    manager = _cpu_manager()
+    old = dummy_tool_factory(label="swap", increment=1)
+    manager.register_tool("swap", old, source=DummyTool.clone_sources["swap"])
+    assert (await manager.call_tool("swap", {"value": 0})).value == 1
+
+    await manager.unregister_tool("swap")
+    new = dummy_tool_factory(label="swap", increment=10)
+    manager.register_tool("swap", new, source=DummyTool.clone_sources["swap"])
+
+    assert (await manager.call_tool("swap", {"value": 0})).value == 10
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_fastmcp_tool_routes_through_manager(dummy_tool_factory):
+    manager = _cpu_manager()
+    tool = dummy_tool_factory(label="mcp", increment=3)
+    tool.name = "mcp"
+    manager.register_tool("mcp", tool, source=DummyTool.clone_sources["mcp"])
+    server = FastMCP("test")
+    server.add_tool(manager.fastmcp_tool("mcp"))
+
+    result = await server.call_tool("mcp", {"value": 1})
+
+    assert result.structured_content == {"value": 4}
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_reconfigure_updates_limits_in_place(dummy_tool_factory):
+    manager = _cpu_manager(max_pending_per_tool=1, idle_seconds=None)
+    tool = dummy_tool_factory(label="cfg")
+    manager.register_tool("cfg", tool, source=DummyTool.clone_sources["cfg"])
+    await manager.call_tool("cfg", {"value": 1})
+    assert manager._janitor_interval is not None  # disk_idle_seconds default
+    janitors_before = set(manager._janitor_tasks)
+
+    await manager.reconfigure(
+        ToolManagerConfig(
+            max_pending_per_tool=4,
+            idle_seconds=10.0,
+            disk_idle_seconds=None,
+            gc_idle_seconds=None,
+        )
+    )
+
+    assert manager._max_pending_per_tool == 4
+    assert manager._idle_threshold == 10.0
+    assert manager._disk_idle_threshold is None
+    assert manager._gc_idle_threshold is None
+    assert manager._janitor_interval == 5.0
+    assert janitors_before.isdisjoint(manager._janitor_tasks)
+    assert all(task.cancelled() for task in janitors_before)
+    assert len(manager._janitor_tasks) == 1
+    # Registered tools survive reconfiguration.
+    assert (await manager.call_tool("cfg", {"value": 1})).value == 2
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_reconfigure_rejects_invalid_config_without_changes():
+    manager = _cpu_manager(max_pending_per_tool=2)
+    bad = ToolManagerConfig.model_construct(
+        **{**ToolManagerConfig().model_dump(), "max_devices_per_tool": 0}
+    )
+    with pytest.raises(ValueError):
+        await manager.reconfigure(bad)
+    assert manager._max_pending_per_tool == 2
+    await manager.aclose()
+
+
+@pytest.mark.asyncio()
+async def test_unregister_remote_tool_unloads_it_from_worker(monkeypatch):
+    from dataclasses import dataclass
+
+    from nomad.model_rpc import RemoteModel
+
+    @dataclass(frozen=True)
+    class Env:
+        checksum: str = "env"
+
+    workers = []
+
+    class FakeProcess:
+        def __init__(self, environment, *, timeout_seconds=None):
+            self.environment = environment
+            self.alive = True
+            self.pid = 1
+            self.requests: list[str] = []
+            workers.append(self)
+
+        def load(self, remote, device):
+            return {}
+
+        def run_batch(self, remote, device, inputs, *, batch_size):
+            return [{"value": item["value"] + 1} for item in inputs]
+
+        def request(self, method, params=None):
+            self.requests.append(method)
+
+        def close(self):
+            self.alive = False
+
+    monkeypatch.setattr("nomad.torch_tool_manager.ModelProcess", FakeProcess)
+    schema = {"type": "object", "properties": {"value": {"type": "integer"}}}
+    manager = _cpu_manager()
+    manager.register_remote_tool(
+        RemoteModel(
+            environment=Env(),  # type: ignore[arg-type]
+            model_class="fixture.Tool",
+            source="remote",
+            name="remote",
+            description="remote",
+            batch_size=1,
+            args_schema=schema,
+            output_schema=schema,
+        )
+    )
+    assert await manager.call_tool("remote", {"value": 1}) == {"value": 2}
+    slot = manager._device_slots[0]
+    assert slot.worker_tool == "remote"
+
+    await manager.unregister_tool("remote")
+
+    assert manager.tool_names == []
+    assert workers[0].requests[-2:] == ["offload", "unload"]
+    # The worker process is kept for reuse; only the model was dropped.
+    assert slot.worker is workers[0] and workers[0].alive
+    assert slot.worker_tool is None
+    assert slot.current_tool is None and not slot.busy
+    await manager.aclose()

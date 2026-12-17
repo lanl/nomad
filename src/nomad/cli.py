@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
@@ -26,7 +26,8 @@ from .gateway.server import CodeModeGateway
 from .logging_utils import configure_root_logging, parse_log_level
 from .model_cards import ModelCardLocator, register_model_card_tool
 from .otel import configure_otel, shutdown_otel
-from .tool_search import register_search_tool
+from .reload import ConfigReloader
+from .tool_search import ToolSearchCatalog, register_search_tool
 from .torch_tool_manager import TorchModelToolManager
 
 LogLevelName = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -239,6 +240,18 @@ def serve(
             envvar="NOMAD_SERVE_STRICT",
         ),
     ] = True,
+    watch: Annotated[
+        bool,
+        typer.Option(
+            "--watch/--no-watch",
+            help=(
+                "Watch the config file and hot-reload tools when it changes. "
+                "Set `WATCHFILES_FORCE_POLLING=1` on filesystems without change "
+                "notifications."
+            ),
+            envvar="NOMAD_SERVE_WATCH",
+        ),
+    ] = False,
 ):
     """Start a Nomad MCP server from a config file.
 
@@ -251,8 +264,9 @@ def serve(
     numeric_level = parse_log_level(log_level)
     configure_root_logging(stderr_level=numeric_level, log_file=log_file)
     LOGGER.setLevel(numeric_level)
+    config_path = config
     try:
-        config: ServerConfig = ServerConfig.from_file(config)
+        config: ServerConfig = ServerConfig.from_file(config_path)
     except ConfigError as exc:
         raise click.ClickException(f"Failed to load config: {exc}") from exc
     telemetry = getattr(config, "telemetry", None)
@@ -264,11 +278,21 @@ def serve(
     )
 
     manager = config.tool_manager.instantiate()
-    server = FastMCP(
-        "nomad",
-        on_duplicate="warn",
-        lifespan=_manager_lifespan(manager),
-    )
+    manager_lifespan = _manager_lifespan(manager)
+    reloader: ConfigReloader | None = None
+
+    @asynccontextmanager
+    async def _lifespan(app: FastMCP) -> AsyncIterator[Any]:
+        # The watcher runs on the server's event loop, inside the manager's
+        # lifespan, so it stops before the manager shuts down.
+        async with manager_lifespan(app) as state:
+            if reloader is None:
+                yield state
+            else:
+                async with reloader.watching():
+                    yield state
+
+    server = FastMCP("nomad", on_duplicate="warn", lifespan=_lifespan)
     card_locator = ModelCardLocator()
     register_model_card_tool(server, card_locator)
 
@@ -276,6 +300,7 @@ def serve(
         tool.add_to_fastmcp(server)
 
     LOGGER.info("Visible devices: %s", _format_visible_devices(manager))
+    model_tool_names: dict[str, str] = {}
     for fm_config in config.fmod_models:
         fm_name = fm_config.tool_name or fm_config.name_or_path
         try:
@@ -288,6 +313,7 @@ def serve(
                 tool_name,
                 source,
             )
+            model_tool_names[fm_name] = tool_name
         except Exception:
             LOGGER.exception("Failed to load torch model: `%s`", fm_name)
             if strict:
@@ -295,10 +321,22 @@ def serve(
 
     manager.add_to_fastmcp(server)
 
+    search_catalog: ToolSearchCatalog | None = None
     if config.search_tool.expose:
-        register_search_tool(
+        search_catalog = register_search_tool(
             server,
             search_config=config.search_tool,
+        )
+
+    if watch:
+        reloader = ConfigReloader(
+            config_path,
+            server=server,
+            manager=manager,
+            card_locator=card_locator,
+            config=config,
+            model_tool_names=model_tool_names,
+            search_catalog=search_catalog,
         )
 
     try:
