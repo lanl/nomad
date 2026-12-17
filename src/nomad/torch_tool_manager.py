@@ -85,6 +85,7 @@ class ToolState:
     loaded_slots: set[int] = field(default_factory=set)
     last_used: float = field(default_factory=time.monotonic)
     resident_slot: int | None = None
+    removing: bool = False
 
     def reserve_slot(self, device_index: int) -> None:
         self.assigned_slots.add(device_index)
@@ -208,38 +209,6 @@ class TorchModelToolManager:
             device_provider: Optional function returning the devices to manage.
         """
         config = config or ToolManagerConfig()
-        idle_seconds = config.idle_seconds
-        gc_idle_seconds = config.gc_idle_seconds
-        disk_idle_seconds = config.disk_idle_seconds
-        self.idle_seconds = idle_seconds
-        self.gc_idle_seconds = gc_idle_seconds
-        self.disk_idle_seconds = disk_idle_seconds
-        max_pending_per_tool = config.max_pending_per_tool
-        if max_pending_per_tool is not None and max_pending_per_tool < 1:
-            raise ValueError("max_pending_per_tool must be >= 1 or None")
-        self._max_pending_per_tool = max_pending_per_tool
-        threshold = float(idle_seconds) if idle_seconds is not None else None
-        self._idle_threshold = None if threshold is None else max(threshold, 0.0)
-        disk_threshold = (
-            float(disk_idle_seconds) if disk_idle_seconds is not None else None
-        )
-        self._disk_idle_threshold = (
-            None if disk_threshold is None else max(disk_threshold, 0.0)
-        )
-        janitor_intervals = [
-            self._janitor_interval_for_threshold(configured_threshold)
-            for configured_threshold in (
-                self._idle_threshold,
-                self._disk_idle_threshold,
-            )
-            if configured_threshold is not None
-        ]
-        self._janitor_interval = min(janitor_intervals) if janitor_intervals else None
-        gc_threshold = float(gc_idle_seconds) if gc_idle_seconds is not None else None
-        self._gc_idle_threshold = (
-            None if gc_threshold is None else max(gc_threshold, 0.0)
-        )
-
         if device_provider is not None:
             provided_devices = list(device_provider())
             if not provided_devices:
@@ -263,12 +232,7 @@ class TorchModelToolManager:
         if not self._device_slots:
             raise RuntimeError("No devices detected for TorchModelToolManager")
 
-        max_devices_per_tool = config.max_devices_per_tool
-        if max_devices_per_tool is None:
-            max_devices_per_tool = len(self._device_slots)
-        if max_devices_per_tool < 1:
-            raise ValueError("max_devices_per_tool must be >= 1")
-        self._max_devices_per_tool = max_devices_per_tool
+        self._apply_config(config)
 
         self._tools: dict[str, ToolState] = {}
         self._inflight_by_tool: dict[str, int] = {}
@@ -281,7 +245,41 @@ class TorchModelToolManager:
         self._started = False
         self._closed = False
         self._tasks: set[asyncio.Task] = set()
+        self._janitor_tasks: set[asyncio.Task] = set()
         nomad_metrics.register_tool_manager(self)
+
+    def _apply_config(self, config: ToolManagerConfig) -> None:
+        """Validate ``config`` and apply its scheduling options."""
+        max_pending_per_tool = config.max_pending_per_tool
+        if max_pending_per_tool is not None and max_pending_per_tool < 1:
+            raise ValueError("max_pending_per_tool must be >= 1 or None")
+        max_devices_per_tool = config.max_devices_per_tool
+        if max_devices_per_tool is None:
+            max_devices_per_tool = len(self._device_slots)
+        if max_devices_per_tool < 1:
+            raise ValueError("max_devices_per_tool must be >= 1")
+
+        def _threshold(value: float | None) -> float | None:
+            return None if value is None else max(float(value), 0.0)
+
+        self.config = config
+        self.idle_seconds = config.idle_seconds
+        self.gc_idle_seconds = config.gc_idle_seconds
+        self.disk_idle_seconds = config.disk_idle_seconds
+        self._max_pending_per_tool = max_pending_per_tool
+        self._max_devices_per_tool = max_devices_per_tool
+        self._idle_threshold = _threshold(config.idle_seconds)
+        self._disk_idle_threshold = _threshold(config.disk_idle_seconds)
+        self._gc_idle_threshold = _threshold(config.gc_idle_seconds)
+        janitor_intervals = [
+            self._janitor_interval_for_threshold(configured_threshold)
+            for configured_threshold in (
+                self._idle_threshold,
+                self._disk_idle_threshold,
+            )
+            if configured_threshold is not None
+        ]
+        self._janitor_interval = min(janitor_intervals) if janitor_intervals else None
 
     # ------------------------------------------------------------------
     # Public API
@@ -346,14 +344,92 @@ class TorchModelToolManager:
         self._inflight_by_tool[name] = 0
         self._offload_tool(tool)
 
+    @property
+    def tool_names(self) -> list[str]:
+        """Names of tools currently registered and accepting requests."""
+        return [name for name, state in self._tools.items() if not state.removing]
+
+    def fastmcp_tool(self, name: str) -> FastMCPTool:
+        """Build the FastMCP tool that routes calls for ``name`` through the manager."""
+        state = self._tools.get(name)
+        if state is None or state.removing:
+            raise KeyError(f"Unknown tool '{name}'")
+        return self._build_fastmcp_tool(name, state)
+
     def add_to_fastmcp(self, server: FastMCP) -> dict[str, FastMCPTool]:
         """Register all managed tools with a FastMCP server."""
         fast_tools: dict[str, FastMCPTool] = {}
-        for name, state in self._tools.items():
-            fast_tool = self._build_fastmcp_tool(name, state)
-            fast_tools[name] = server.add_tool(fast_tool)
+        for name in self.tool_names:
+            fast_tools[name] = server.add_tool(self.fastmcp_tool(name))
 
         return fast_tools
+
+    async def unregister_tool(self, name: str) -> None:
+        """Stop serving ``name``, drain its work, and release its resources.
+
+        New calls are rejected immediately and queued (not yet started) requests
+        fail with :class:`RuntimeError`. Batches that are already executing are
+        allowed to finish, after which the tool is offloaded from every device
+        slot and forgotten. Callers should stop advertising the tool (e.g.
+        remove it from the FastMCP server) *before* calling this.
+        """
+        async with self._condition:
+            state = self._tools.get(name)
+            if state is None:
+                raise KeyError(f"Unknown tool '{name}'")
+            if state.removing:
+                raise RuntimeError(f"Tool '{name}' is already being removed")
+            state.removing = True
+
+            error = RuntimeError(f"Tool '{name}' was unregistered")
+            while state.queue:
+                request = state.queue.popleft()
+                if not request.future.done():
+                    request.future.set_exception(error)
+                    self._record_request_duration(name, request, "cancelled")
+            state.enqueued = False
+            with contextlib.suppress(ValueError):
+                while True:
+                    self._pending_tools.remove(name)
+
+            # Wait for running batches, loads, and offloads touching this tool.
+            await self._condition.wait_for(lambda: not self._tool_is_busy_locked(name))
+            loaded_slots = [
+                idx
+                for idx, slot in enumerate(self._device_slots)
+                if slot.current_tool == name
+            ]
+
+        for slot_index in loaded_slots:
+            await self._offload_slot(slot_index, expected_tool_name=name)
+
+        async with self._condition:
+            # A slot may still reference the tool if offloading was skipped
+            # (e.g. it raced with another tool claiming the slot).
+            await self._condition.wait_for(lambda: not self._tool_is_busy_locked(name))
+            for slot in self._device_slots:
+                if slot.current_tool == name:
+                    if slot.tool is not None:
+                        await self._run_blocking(self._offload_tool, slot.tool)
+                    slot.current_tool = None
+                    slot.tool = None
+            self._tools.pop(name, None)
+            self._inflight_by_tool.pop(name, None)
+            if self._server_is_idle_locked():
+                self._mark_server_active_locked()
+            self._condition.notify_all()
+        logger.info("Unregistered tool '%s'", name)
+
+    async def reconfigure(self, config: ToolManagerConfig) -> None:
+        """Apply new scheduling options without dropping registered tools."""
+        async with self._condition:
+            self._apply_config(config)
+            self._condition.notify_all()
+
+        if not self._started or self._closed:
+            return
+        await self._stop_janitors()
+        self._start_janitors(asyncio.get_running_loop())
 
     async def call_tool(
         self,
@@ -367,11 +443,11 @@ class TorchModelToolManager:
             nomad_metrics.record_tool_request_rejection(name, "manager_closed")
             raise RuntimeError("TorchModelToolManager is closed")
 
-        if name not in self._tools:
+        tool_state = self._tools.get(name)
+        if tool_state is None or tool_state.removing:
             nomad_metrics.record_tool_request_rejection(name, "unknown_tool")
             raise KeyError(f"Unknown tool '{name}'")
 
-        tool_state = self._tools[name]
         request_input = self._normalize_input(tool_state.args_schema, input, **kwargs)
 
         loop = asyncio.get_running_loop()
@@ -381,6 +457,9 @@ class TorchModelToolManager:
 
         try:
             await self._enqueue_request(name, request)
+        except KeyError:
+            nomad_metrics.record_tool_request_rejection(name, "unknown_tool")
+            raise
         except RuntimeError:
             nomad_metrics.record_tool_request_rejection(name, "queue_full")
             raise
@@ -428,13 +507,28 @@ class TorchModelToolManager:
 
         dispatch_task = loop.create_task(self._dispatch_loop())
         self._track_task(dispatch_task)
-        if self._janitor_interval is not None:
-            janitor_task = loop.create_task(self._janitor_loop())
-            self._track_task(janitor_task)
-        if self._gc_idle_threshold is not None:
-            gc_task = loop.create_task(self._gc_janitor_loop())
-            self._track_task(gc_task)
+        self._start_janitors(loop)
         self._started = True
+
+    def _start_janitors(self, loop: asyncio.AbstractEventLoop) -> None:
+        tasks: list[asyncio.Task] = []
+        if self._janitor_interval is not None:
+            tasks.append(loop.create_task(self._janitor_loop()))
+        if self._gc_idle_threshold is not None:
+            tasks.append(loop.create_task(self._gc_janitor_loop()))
+        for task in tasks:
+            self._track_task(task)
+            self._janitor_tasks.add(task)
+            task.add_done_callback(self._janitor_tasks.discard)
+
+    async def _stop_janitors(self) -> None:
+        tasks = list(self._janitor_tasks)
+        self._janitor_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     def _track_task(self, task: asyncio.Task) -> None:
         self._tasks.add(task)
@@ -463,7 +557,9 @@ class TorchModelToolManager:
 
     async def _enqueue_request(self, tool_name: str, request: ToolRequest) -> None:
         async with self._condition:
-            state = self._tools[tool_name]
+            state = self._tools.get(tool_name)
+            if state is None or state.removing:
+                raise KeyError(f"Unknown tool '{tool_name}'")
 
             if self._max_pending_per_tool is not None:
                 active_pending = sum(
@@ -483,7 +579,9 @@ class TorchModelToolManager:
 
     async def _cancel_request(self, tool_name: str, request: ToolRequest) -> None:
         async with self._condition:
-            state = self._tools[tool_name]
+            state = self._tools.get(tool_name)
+            if state is None:
+                return
             try:
                 state.queue.remove(request)
             except ValueError:
@@ -586,6 +684,16 @@ class TorchModelToolManager:
 
     def _mark_gc_activity_locked(self, *, now: float | None = None) -> None:
         self._last_server_activity = time.monotonic() if now is None else now
+
+    def _tool_is_busy_locked(self, tool_name: str) -> bool:
+        state = self._tools.get(tool_name)
+        assigned = state.assigned_slots if state is not None else set()
+        if self._inflight_by_tool.get(tool_name, 0):
+            return True
+        return any(
+            slot.busy and (slot.current_tool == tool_name or idx in assigned)
+            for idx, slot in enumerate(self._device_slots)
+        )
 
     def _server_is_idle_locked(self) -> bool:
         if any(slot.busy for slot in self._device_slots):
@@ -779,6 +887,14 @@ class TorchModelToolManager:
         requests: list[ToolRequest],
     ) -> None:
         state = self._tools[tool_name]
+        if state.removing:
+            error = RuntimeError(f"Tool '{tool_name}' was unregistered")
+            for request in requests:
+                if not request.future.done():
+                    request.future.set_exception(error)
+                    self._record_request_duration(tool_name, request, "cancelled")
+            requests.clear()
+            return
         while requests:
             request = requests.pop()
             if request.future.cancelled():

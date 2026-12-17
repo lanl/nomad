@@ -355,16 +355,80 @@ def descriptor_payload(
     return payload
 
 
+SEARCH_TOOL_NAME = "search_tools"
+
+
+class ToolSearchCatalog:
+    """Lazily built search index over the tools exposed by a FastMCP server.
+
+    The index is built on first use and reused until :meth:`invalidate` is
+    called, e.g. after tools are added to or removed from the server.
+    """
+
+    def __init__(
+        self,
+        server: FastMCP,
+        *,
+        config: SearchToolConfig,
+        server_name: str = "nomad",
+    ) -> None:
+        self.server = server
+        self.server_name = server_name
+        self._config = config
+        self._engine: ToolSearchEngine | None = None
+        self._generation = 0
+
+    @property
+    def config(self) -> SearchToolConfig:
+        return self._config
+
+    def invalidate(self) -> None:
+        """Drop the cached index so the next search rebuilds it."""
+        self._generation += 1
+        self._engine = None
+
+    def update_config(self, config: SearchToolConfig) -> None:
+        """Apply new ranking settings; the index is rebuilt on next use."""
+        self._config = config
+        self.invalidate()
+
+    async def engine(self) -> ToolSearchEngine:
+        """Return the search engine, building it if the catalog is stale."""
+        engine = self._engine
+        if engine is not None:
+            return engine
+
+        generation = self._generation
+        tools = await self.server.list_tools()
+        descriptors = build_tool_descriptors(
+            self.server_name,
+            [tool for tool in tools if tool.name != SEARCH_TOOL_NAME],
+        )
+        engine = ToolSearchEngine(descriptors, config=self._config)
+        # Only cache if the catalog was not invalidated while listing tools.
+        if generation == self._generation:
+            self._engine = engine
+        return engine
+
+
 def register_search_tool(
     server: FastMCP,
     *,
     search_config: SearchToolConfig,
     server_name: str = "nomad",
-) -> None:
-    """Register the built-in ``search_tools`` tool on a FastMCP server."""
-    cached_engine: ToolSearchEngine | None = None
+) -> ToolSearchCatalog:
+    """Register the built-in ``search_tools`` tool on a FastMCP server.
 
-    @server.tool()
+    Returns the :class:`ToolSearchCatalog` backing the tool so callers can
+    invalidate it when the server's tools change.
+    """
+    catalog = ToolSearchCatalog(
+        server,
+        config=search_config,
+        server_name=server_name,
+    )
+
+    @server.tool(name=SEARCH_TOOL_NAME)
     async def search_tools(
         query: str | None,
         server_filter: str | None = None,
@@ -385,20 +449,12 @@ def register_search_tool(
             Pass ``None`` to return all matches.
         :returns: A list of matching tools.
         """
-        nonlocal cached_engine
-        if server_filter not in (None, server_name):
+        if server_filter not in (None, catalog.server_name):
             return []
 
         level: SearchDetail = "full" if detail_level == "full" else "brief"
-        if cached_engine is None:
-            tools = await server.list_tools()
-            descriptors = build_tool_descriptors(
-                server_name,
-                [tool for tool in tools if tool.name != "search_tools"],
-            )
-            cached_engine = ToolSearchEngine(descriptors, config=search_config)
-
-        results = cached_engine.search(query, limit=limit)
+        engine = await catalog.engine()
+        results = engine.search(query, limit=limit)
         return [
             descriptor_payload(
                 descriptor,
@@ -407,3 +463,10 @@ def register_search_tool(
             )
             for descriptor in results
         ]
+
+    return catalog
+
+
+def unregister_search_tool(server: FastMCP) -> None:
+    """Remove the built-in ``search_tools`` tool from a FastMCP server."""
+    server.local_provider.remove_tool(SEARCH_TOOL_NAME)
