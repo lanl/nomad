@@ -17,10 +17,10 @@ class MyModelOutput(BaseModel):
 
 
 class ScoreModel(torch.nn.Module):
-    def __init__(self, scale: float = 1.0):
+    def __init__(self):
         super().__init__()
         self.embedding = torch.nn.Embedding.from_pretrained(
-            torch.tensor([[0.0], [0.25], [0.75]]) * scale
+            torch.tensor([[0.0], [0.25]])
         )
 
     def forward(self, model_inputs):
@@ -47,7 +47,7 @@ class MyModelTool(
         return cls(fm=model.eval(), **kwargs)
 
     def preprocess(self, inputs):
-        vocabulary = {"C": 1, "CC": 2}
+        vocabulary = {"C": 1}
         return {
             "input_ids": torch.tensor(
                 [[vocabulary[item.molecule]] for item in inputs], device=self.device

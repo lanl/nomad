@@ -1,4 +1,4 @@
-"""Create local checkpoints used by the testing guide."""
+"""Create the local checkpoint used by the testing guide."""
 
 import pytest
 import torch
@@ -6,10 +6,7 @@ from example_model import ScoreModel
 
 
 @pytest.fixture(scope="session")
-def model_directories(tmp_path_factory):
-    root = tmp_path_factory.mktemp("example-models")
-    for name, scale in (("my-model-v1", 1.0), ("my-model-v2", 2.0)):
-        directory = root / name
-        directory.mkdir()
-        torch.save(ScoreModel(scale).state_dict(), directory / "weights.pt")
-    return root
+def example_checkpoint(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("my-model-v1")
+    torch.save(ScoreModel().state_dict(), directory / "weights.pt")
+    return directory

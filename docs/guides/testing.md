@@ -125,10 +125,10 @@ the [minimal test suite](#minimal-test-suite). Use
 pair. The expected output is `None` when
 {py:meth}`~nomad.testing.TorchModuleToolTests.queries` supplies only inputs.
 
-The runnable examples use the
+This example uses the
 {repo_file}`demo adapter <container/demo/test/examples/example_model.py>` and the
-{repo_file}`model_directories fixture <container/demo/test/examples/conftest.py>`,
-which creates the local checkpoints.
+{repo_file}`example_checkpoint fixture <container/demo/test/examples/conftest.py>`,
+which creates a local checkpoint.
 
 ```{literalinclude} ../../container/demo/test/examples/test_model_tool.py
 :language: python
