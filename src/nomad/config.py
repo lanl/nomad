@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import pkgutil
 from dataclasses import dataclass, replace
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
