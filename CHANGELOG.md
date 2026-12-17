@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Nomad install requirement for `env` now supports git-installed versions ([#27]).
+- Use truststore when building documentation ([#26]).
 
 ## [v0.2.1] - 2026-09-10
 
@@ -74,4 +75,5 @@ Initial Public Release of Nomad
 [#10]: https://github.com/lanl/nomad/pull/10
 [#20]: https://github.com/lanl/nomad/pull/20
 [#23]: https://github.com/lanl/nomad/pull/23
+[#26]: https://github.com/lanl/nomad/pull/26
 [#27]: https://github.com/lanl/nomad/pull/27

@@ -79,11 +79,13 @@ docs = [
     "sphinx-llm>=0.4.1",
     "sphinx-polyversion>=3.0.0,<4",
     "livereload>=2.7.1",
+    "pytest>=9.0.1",
 ]
 [project.scripts]
 nomad = "nomad.__main__:main"
 
 [tool.pytest.ini_options]
+testpaths = ["test", "docs/examples/mnist"]
 asyncio_mode = "auto"
 markers = [
     "asyncio: tests requiring asyncio",

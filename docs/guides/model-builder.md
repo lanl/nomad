@@ -9,11 +9,8 @@ card:
 
 # Hosting a SciFM with Nomad
 
-This guide walks through the shortest credible path from a scientific model to
-a running Nomad tool. The goal is to package the model code, describe it in
-`nomad.yml`, and verify that Nomad can start the server and expose the tool
-through MCP.
-
+This guide walks through packaging your PyTorch model, creating an adapter for it,
+configuring it in `nomad.yml` and serving it over [MCP][].
 By the end of the guide, `nomad serve ...` should start cleanly, your tool
 should appear in [MCP Inspector][], and a test invocation should return output.
 
@@ -86,20 +83,21 @@ point. In practice, connecting a SciFM means supplying four pieces:
 
 This page focuses on getting that integration working end to end. Specific
 deployment rules and packaging constraints live in the
-{doc}`Deployment Specification </deployments/deployment-spec>`.
+{doc}`Adapter Specification </deployments/deployment-spec>`.
 
-> This guide uses [uv][] for package management.
-> [uv][] is not required to deploy a model with Nomad, but it makes the setup
-> steps easier.
+```{important}
+This guide uses [uv][] for package management.
+[uv][] is not required to deploy a model with Nomad.
+```
 
 ## Create an Importable Package
 
-`nomad serve` loads your class or function by dotted import path in the
-model's own Python environment, which Nomad builds from the model's `env`
-requirements. List your package in `env`, so that exact symbol is importable
-there.
+`nomad serve` loads your class or function by dotted import path in the model's
+own Python environment, which Nomad builds from the model's
+{py:attr}`~nomad.config.TorchModuleConfig.env`. Put your adapter code in a
+[pip-installable Python package](https://packaging.python.org/en/latest/tutorials/packaging-projects/#packaging-python-projects).
 
-Minimal repository shape:
+A Minimal repository shape is:
 
 ```text
 my_pkg/
@@ -107,30 +105,18 @@ my_pkg/
   src/my_pkg/mcp.py
 ```
 
-> You can create this quickly with `uv init --package ./my_pkg`.
-> Replace `./my_pkg` with your desired package name.
-
-To quickly check, from the top-level `./my_pkg` directory, run:
-
-```bash
-uv run python -c "from my_pkg.mcp import MyModelTool; print(MyModelTool)"
+```{tip}
+You can create this quickly with `uv init --package ./my_pkg`.
+Replace `./my_pkg` with your desired package name.
 ```
 
-For local development, set `env` to a PEP 508 direct reference to your
-checkout, such as `my-pkg @ file:///absolute/path/to/my_pkg`. Nomad installs
-`env` into a cached model-specific environment and rebuilds it when your
-package's files change. The field accepts one PEP 508 requirement string or a
-list of them; requirements and project file paths are not supported, and direct
-references must use absolute URLs.
+From `./my_pkg`, check that the package installs and imports in a fresh
+environment. The command prints the path to the installed package.
 
-For demo deployments without an explicit model `env`, the host environment is
-defined by
-{repo_file}`container/demo/pyproject.toml <container/demo/pyproject.toml>`,
-so your package must be added there as a pinned dependency. If the package
-comes from another repository or a local checkout, also add a matching
-`[tool.uv.sources]` entry so the demo build can resolve it. Do not
-add model-specific dependencies to the root project unless they are required
-outside the deployment package.
+```bash
+uv run --isolated --no-editable python -I -c "import my_pkg; print(my_pkg.__file__)"
+```
+
 
 ## Writing a `TorchModuleTool`
 
@@ -149,14 +135,6 @@ For agent workflows, prefer JSON-friendly inputs and outputs over raw tensors
 or large binary payloads. A good pattern is to make one tool call represent one
 scientific query and return one structured answer. That keeps the interface
 easy for an agent to supply, inspect, and reuse.
-
-For rollout, PDE, or grid-based models, start by looking at
-{repo_file}`src/nomad/well_format.py <src/nomad/well_format.py>`. In
-particular, {py:class}`nomad.well_format.AutoRegressiveInput` and
-{py:class}`nomad.well_format.WellFormat` provide a ready-made contract for
-stateful scientific model inputs and outputs. PDE tools should also document
-the model `dt` in their tool description, prefer `t_start=0.0`, and ensure
-`t_final >= duration` when using rollout-style inputs.
 
 ### The four methods you usually implement
 
@@ -208,14 +186,14 @@ class MyModelTool(
         torch.Tensor,
     ]
 ):
-    args_schema = MyModelInput
-    output_schema = MyModelOutput
+    args_schema: type[MyModelInput] = MyModelInput
+    output_schema: type[MyModelOutput] = MyModelOutput
 
     @classmethod
     def from_pretrained(cls, name_or_path: str, **kwargs):
         model = load_model_somehow(name_or_path, **kwargs)
         return cls(
-            name="my-model",
+            name="my_model",
             description="Predicts a score for one molecule.",
             fm=model,
             batch_size=32,
@@ -233,7 +211,9 @@ class MyModelTool(
 
 ### Implementation notes
 
-- Define `args_schema` and `output_schema` as Pydantic models that describe the
+- Define {py:attr}`~nomad.fm_base_tool.TorchModuleTool.args_schema` and
+  {py:attr}`~nomad.fm_base_tool.TorchModuleTool.output_schema` as
+  {py:class}`Pydantic models <pydantic.BaseModel>`that describe the
   MCP tool interface, not your raw model tensors.
 - Put heavyweight loading logic in
   {py:meth}`TorchModuleTool.from_pretrained <nomad.fm_base_tool.TorchModuleTool.from_pretrained>`,
@@ -258,20 +238,24 @@ class MyModelTool(
 - Tools should not write persistent files. If a temporary file is unavoidable,
   create it per invocation with the {py:mod}`tempfile` module.
 
-> Overriding `__init__` is *highly* discouraged because
-> {py:class}`~nomad.fm_base_tool.TorchModuleTool` is a
-> {py:class}`pydantic.BaseModel`. Custom `__init__` behavior is possible, but
-> [considerably more complex](https://pydantic.dev/docs/validation/latest/concepts/models/#defining-a-custom-__init__)
-> than loading the model in
-> {py:meth}`TorchModuleTool.from_pretrained <nomad.fm_base_tool.TorchModuleTool.from_pretrained>`.
+```{caution}
+Overriding `__init__` is *highly discouraged* because
+{py:class}`~nomad.fm_base_tool.TorchModuleTool` is a
+{py:class}`pydantic.BaseModel`. Custom `__init__` behavior is possible, but
+[considerably more complex](https://pydantic.dev/docs/validation/latest/concepts/models/#defining-a-custom-__init__)
+than loading the model in
+{py:meth}`TorchModuleTool.from_pretrained <nomad.fm_base_tool.TorchModuleTool.from_pretrained>`.
+```
 
-### Example model adapters
+### Example adapters
 
-The {repo_file}`demo server <container/demo>` shows how two
-{py:class}`~nomad.fm_base_tool.TorchModuleTool` adapters handle different input
-formats and batch predictions. Both are configured in
+These {py:class}`~nomad.fm_base_tool.TorchModuleTool` adapters show how to handle
+different input formats and batch predictions. The {repo_file}`demo server <container/demo>`
+configures JANUS and MIST in
 {repo_file}`nomad.yml <container/demo/nomad.yml>`.
 
+- {repo_file}`mnist/adapter.py <docs/examples/mnist/adapter.py>` classifies 28×28
+  grayscale images of handwritten digits and returns the predicted digit and logits.
 - {repo_file}`diffunet2.py <container/demo/src/nomad_demo/diffunet2.py>`
   serves [JANUS](https://huggingface.co/90879c/Janus-first2last), a PDE
   surrogate for the [HEAT PLI dataset](https://arxiv.org/abs/2604.18828).
@@ -279,7 +263,7 @@ formats and batch predictions. Both are configured in
   [MIST](https://huggingface.co/mist-models), a foundation model for
   [predicting molecular properties](https://arxiv.org/abs/2510.18900).
 
-## Choosing `fmod_models` vs `tools`
+### Choosing `fmod_models` vs `tools`
 
 - Use `fmod_models` when your class is a
   {py:class}`nomad.fm_base_tool.TorchModuleTool`.
@@ -292,14 +276,14 @@ fmod_models:
   - model_class: my_pkg.mcp.MyModelTool
     name_or_path: my-org/my-model-v2
     env: my-pkg==1.2
-    tool_name: my-model-v2
+    tool_name: my_model
     batch_size: 32
 ```
 
 Add entries under `tools` only when you also want regular Python callables
 registered alongside the model.
 
-## Deciding on Input and Output Schemas
+## Creating an Input and Output Schema
 
 The input and output schemas of your
 {py:class}`~nomad.fm_base_tool.TorchModuleTool` define how agents interact with
@@ -324,7 +308,7 @@ Keep these guidelines in mind:
 
 ### Enforcing Exact Tensor Shapes
 
-To enforce an exact shape, add a {py:class}`~pydantic.AfterValidator`:
+To enforce an exact shape, add an {py:class}`~pydantic.AfterValidator`:
 
 ```python
 from typing import Annotated
@@ -371,11 +355,12 @@ Recommended `name_or_path` values:
 | [ORAS artifact](https://oras.land/docs/) | `oras://registry.example.org/my-org/my-model:v1#models/my-model-v1` |
 | [Git/Git LFS](https://git-lfs.com/) | `git+ssh://git@example.org/my-org/models.git@main#models/my-model-v1` |
 
-> You may use a local path for `name_or_path` during testing, but this is not
-> supported for demo deployments. ORAS artifacts are preferred.
+```{tip}
+For more `name_or_path` formats, see the {ref}`model source table <model-source-formats>`.
+```
 
 If you use a local model directory for development, choose a directory name
-that satisfies [SEP-986][] tool naming constraints,
+that satisfies [SEP-986][] tool naming constraints.
 use a distinct directory name for each weight revision, and include a model
 card matching the {repo_file}`template <container/model-card.md>`.
 
@@ -386,7 +371,7 @@ repository. Follow Hugging Face's
 [uploading models guide](https://huggingface.co/docs/hub/en/models-uploading#uploading-models)
 to create the repository and upload the files.
 
-Once the model is uploaded, reference it with an `hf://` URI:
+Once the model is uploaded, reference it with an `hf://org/name` URI:
 
 ```text
 name_or_path: hf://my-org/my-model-v2
@@ -461,12 +446,45 @@ git push
 ```
 
 
-## Validate
+## Serving with Nomad
 
-Start the nomad MCP server by running:
+Create a {doc}`server configuration </reference/api-config>` named `nomad.yml` with an entry for your adapter.
+
+```yaml
+
+fmod_models:
+  - model_class: my_pkg.mcp.MyModelTool
+    name_or_path: my-org/my-model
+    env: my-pkg>=1.2
+    tool_name: my_model
+    batch_size: 16
+# - model_class: my_pkg.mcp.MyModelTool
+#   [...]
+#   Add another entry for each additional model.
+```
+
+| Item | Description |
+|:--- |:--------------|
+| `model_class` | Import path for the adapter |
+| `name_or_path` | {ref}`Model Source Spec <model-source-formats>` for the adapter weights |
+| `env` (Optional) | A [PEP 508](https://peps.python.org/pep-0508/) install specification for the adapter package |
+| `tool_name` (Optional) | The MCP tool name, overrides the default name |
+| `batch_size` (Optional) | Sets the maximum batch size Nomad will send to the adapter |
+
+```{warning}
+For local development, a direct reference (i.e. `my-pkg @ file:///absolute/path/to/my_pkg`) is supported.
+However, a PyPI or Git based reference is *highly recommended* for deployments.
+```
+
+```{seealso}
+See {py:class}`~nomad.config.TorchModuleConfig` for further detail about configuring an adapter.
+```
+
+For clients that connect over HTTP, start the {mcp}`HTTP MCP server <specification/latest/basic/transports>` with
+{ref}`nomad serve <cli-nomad-serve>`:
 
 ```bash
-nomad serve --transport http --host localhost --port 8000 path/to/nomad.yml
+nomad serve --transport http path/to/nomad.yml
 ```
 
 Expected output (truncated):
@@ -476,197 +494,238 @@ INFO:     Application startup complete.
 INFO:     Uvicorn running on http://localhost:8000
 ```
 
-Choose a validation surface based on what you need to test:
+🎉 Congrats, your model is now being served via Nomad! Be sure to
+[validate](#validate) your adapter to make sure everything is functioning
+correctly.
 
-| Validation task | Useful surface |
-| --- | --- |
-| Inspect schemas or make one small JSON-friendly call | [MCP Inspector][] |
-| Construct typed inputs, deserialize tensor-bearing outputs, or keep a reusable client test | A [FastMCP client](https://gofastmcp.com/clients/client) script or Nomad's code-mode gateway |
-| Make many calls, compose tools, aggregate results, or create plots and other artifacts | A FastMCP client script or Nomad's code-mode gateway |
+:::{dropdown} 🔢 MNIST Example
 
-Inspector can confirm that a simple tool is reachable, but it is not always a
-useful scientific-validation workflow. For example, mapping a scalar model over
-hundreds of latitude, longitude, and depth coordinates is better handled in a
-script even though each individual request is JSON-friendly.
+From the Nomad repository root, start the {repo_file}`MNIST Adapter <docs/examples/mnist/adapter.py>` with:
 
-### Programmatic Validation
+```shell
+uv run --directory docs/examples \
+  nomad serve --transport http mnist/nomad.yml
+```
 
-If your {py:class}`~nomad.fm_base_tool.TorchModuleTool` accepts or returns
-{py:class}`~nomad.well_format.WellFormat`,
-{py:class}`~nomad.well_format.AutoRegressiveInput`, or
-{py:data}`nomad.well_format.Tensor` fields, use a FastMCP client or code-mode
-script to construct inputs and reconstruct outputs. Tensor values cross MCP as
-compressed base64-encoded torch serializations; do not copy those serialized
-values into Inspector by hand.
+:::
 
-Nomad's code-mode gateway is especially useful when you want to explore the
-model iteratively, make many calls, or turn results into plots. The following
-example uses [`nomad code-mode-exec`](cli-nomad-code-mode-exec) to run a
-reviewable script.
 
-Create `gateway.yml`:
+## Validate
+
+Once created, the adapter should be checked for correctness.
+Adapters can be tested in multiple ways, with differing limitations:
+
+| Method | Useful For | Limitations |
+| :----- | :--------: | :---------: |
+| {py:class}`~nomad.testing.TorchModuleToolTests` | Automated Testing | Non-Interactive |
+| [MCP Inspector][] | Quick Manual Inspection | Easiest with simple fields. For {py:data}`~nomad.well_format.Tensor` fields, you need to paste serialized inputs and decode outputs to inspect their values. |
+| [FastMCP client](https://gofastmcp.com/docs/clients/tools) Script | Bulk Querying, Complex Types (e.g. {py:data}`~nomad.well_format.Tensor`) | The client can start Nomad over stdio. HTTP requires a running server. |
+| [`nomad cmx`](#via-nomad-code-mode-exec) | Bulk Querying, Complex Types (e.g. {py:data}`~nomad.well_format.Tensor`) | Higher Per-Query Overhead |
+
+Use pytest and {py:class}`~nomad.testing.TorchModuleToolTests` to validate how your adapter behaves.
+To inspect a prediction from a running server, call the model through [MCP Inspector][],
+[FastMCP](#via-a-fastmcp-script) or [`nomad cmx`](#via-nomad-code-mode-exec).
+
+### Testing with pytest
+
+See {doc}`Testing Adapters <testing>` for examples of validating an adapter with {py:class}`~nomad.testing.TorchModuleToolTests`.
+
+An exemplar {repo_file}`TorchModuleToolTests <docs/examples/mnist/test_mnist_adapter.py>`
+for an {repo_file}`MNIST classifier <docs/examples/mnist/model.py>` has been
+[provided](testing.md#a-test-suite-for-an-mnist-adapter).
+
+
+
+### Via MCP Inspector
+
+You can call your model from a browser with [MCP Inspector][]. Run the following
+from your project directory so Inspector can start Nomad and connect over stdio.
+
+```shell
+npx @modelcontextprotocol/inspector -- \
+    uv run nomad serve --transport stdio nomad.yml
+```
+
+Open the URL Inspector prints and connect to the server. Under **Tools**, select
+`my_model`, enter `O[C@H]1[C@H](C(C)C)CC[C@@H](C)C1` in the `molecule` field,
+and run the tool. You should see the `score` from `MyModelOutput` in the result.
+
+:::{dropdown} 🔢 MNIST Example
+
+From the Nomad repository root, enter the example directory and launch Inspector with the
+{repo_file}`MNIST server configuration <docs/examples/mnist/nomad.yml>`.
+
+```shell
+cd docs/examples
+npx @modelcontextprotocol/inspector -- \
+    uv run nomad serve --transport stdio mnist/nomad.yml
+```
+
+Select `classify_digit` under **Tools**. For the `image` field, we need a
+serialized tensor. Open a second terminal at the repository root and run the
+following to get a 28 × 28 image with a line down the diagonal.
+
+```shell
+cd docs/examples
+uv run python - <<'PY'
+import torch
+from mnist.adapter import DigitInput
+
+print(DigitInput(image=torch.eye(28)).model_dump(mode="json")["image"])
+PY
+```
+
+Paste the printed string into `image` and run the tool. The result contains a
+`digit` from 0 through 9 and ten `logits`.
+
+```{hint}
+If you want to try several images, the [CMX example](#via-nomad-code-mode-exec)
+lets you pass each image as a PyTorch tensor.
+```
+:::
+
+### Via Nomad Code-Mode-Exec
+
+{ref}`nomad cmx <cli-nomad-code-mode-exec>` runs a Python script within the
+{doc}`code-mode gateway </reference/api-gateway>`. With `--nomad-config`, CMX
+starts a local Nomad server, makes its tools available under `mcp_tools.nomad`,
+and stops the server when the script finishes.
+
+Create `gateway.yml` to launch the [server configured above](#configure-the-nomad-server).
+Here, `nomad` is the name the gateway uses for that server.
 
 ```yaml
 servers:
   nomad:
-    transport: http
-    url: http://localhost:8000/mcp
+    transport: stdio
+    command: nomad
+    args:
+      - serve
+      - path/to/nomad.yml
 ```
 
-Then create `test_rollout.py`. The generated Python wrapper name is the
-sanitized form of your MCP tool name, so `my-model-v2` becomes `my_model_v2`:
+Save the following as `cmx_adapter.py`. The script calls `my_model` through
+the `mcp_tools.nomad` module.
 
 ```python
-from mcp_tools.nomad import my_model_v2
-from nomad.well_format import WellFormat
+from mcp_tools import nomad
+from my_pkg.mcp import MyModelOutput
 
-initial_state = WellFormat.from_file("path/to/input.h5")
+# Display the methods defined by the server.
+print(nomad.__dict__)
 
-# Nomad decodes tensor fields returned by wrappers, but does not
-# reconstruct the outer Pydantic object automatically.
-rollout = my_model_v2(
-    duration=10,
-    initial_state=initial_state,
-)
+# We can then call `my_model` by passing the inputs
+# indicated by MyModelInput, getting back a plain dict
+# representation of MyModelOutput
+out_dict = nomad.my_model(molecule="O[C@H]1[C@H](C(C)C)CC[C@@H](C)C1")
+print(type(out_dict), out_dict)
 
-# Reconstruct WellFormat from the returned plain-dict output
-rollout = WellFormat.model_validate(rollout)
-rollout.to_file("path/to/output.h5")
+# MyModelOutput can be reconstructed using model_validate
+# from the plain dict
+out = MyModelOutput.model_validate(out_dict)
+print(type(out), out)
 ```
 
-Run the script in the code-mode sandbox:
+This script can be executed like:
 
-```bash
-nomad code-mode-exec --config gateway.yml test_rollout.py
+```shell
+nomad code-mode-exec --config gateway.yml cmx_adapter.py
 ```
 
-### Connect an Agent to the Code-Mode Gateway
+:::{dropdown} 🔢 MNIST Example
 
-An agent connected to the gateway can use
-{py:meth}`execute_mcp_script <nomad.gateway.server.CodeModeGateway.execute_mcp_script>`
-for the same reviewable, script-oriented workflow. Configure your agent to
-launch the gateway over stdio, replacing `/absolute/path/to/gateway.yml` with
-the absolute path to the file above.
+To call the {repo_file}`MNIST adapter <docs/examples/mnist/adapter.py>`, we pass
+a 28 × 28 tensor directly to `classify_digit` as its `image` argument. We can
+then reconstruct a `Digit` from the returned dict and print the predicted digit and logits.
 
-Once connected, ask the agent to:
-
-- Create a plot of my model's predictions.
-- Explore the predicted result of sweeping these parameters: ...
-- Compare the model's predictions for these inputs: ...
-
-::::{tab-set}
-:::{tab-item} Codex
-
-Add this to `~/.codex/config.toml` or a trusted project's
-`.codex/config.toml`:
-
-```toml
-[mcp_servers.nomad-code-mode]
-command = "uv"
-args = [
-  "run",
-  "nomad",
-  "code-mode",
-  "--config",
-  "/absolute/path/to/gateway.yml",
-]
+```{literalinclude} ../examples/mnist/classify_digit_cmx.py
+:language: python
 ```
 
-See the [Codex MCP documentation](https://developers.openai.com/codex/mcp)
-for other configuration methods and options.
+From the Nomad repository root, run the
+{repo_file}`CMX script <docs/examples/mnist/classify_digit_cmx.py>` in the example
+directory with the {repo_file}`MNIST server configuration <docs/examples/mnist/nomad.yml>`.
 
-Restart Codex or use `/mcp` to confirm that `nomad-code-mode` is connected.
+```shell
+uv run --directory docs/examples \
+    nomad cmx --nomad-config mnist/nomad.yml mnist/classify_digit_cmx.py
+```
+
 :::
 
-:::{tab-item} Claude Code
+### Via a FastMCP Script
 
-Add this project-scoped server to `.mcp.json`:
+Save the following as `fastmcp_adapter.py`. Here we use a
+[FastMCP client](https://gofastmcp.com/docs/clients/tools) to call `my_model`
+with the same molecule as the CMX example. The
+[stdio transport](https://gofastmcp.com/docs/clients/transports#stdio-transport)
+starts Nomad using `nomad.yml`. We can then reconstruct `MyModelOutput` from
+`response.structured_content`.
 
-```json
-{
-  "mcpServers": {
-    "nomad-code-mode": {
-      "type": "stdio",
-      "command": "uv",
-      "args": [
-        "run",
-        "nomad",
-        "code-mode",
-        "--config",
-        "/absolute/path/to/gateway.yml"
-      ]
-    }
-  }
-}
+```python
+import asyncio
+import sys
+
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+from my_pkg.mcp import MyModelOutput
+
+
+async def main():
+    transport = StdioTransport(
+        command=sys.executable,
+        args=["-m", "nomad", "serve", "--transport", "stdio", "nomad.yml"],
+        keep_alive=False,
+    )
+    async with Client(transport) as client:
+        response = await client.call_tool(
+            "my_model", {"molecule": "O[C@H]1[C@H](C(C)C)CC[C@@H](C)C1"}
+        )
+    out = MyModelOutput.model_validate(response.structured_content)
+    print(out.model_dump_json())
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
-for configuration scopes, approvals, and other setup methods.
+Run the script from the directory containing [`nomad.yml`](#configure-the-nomad-server).
+The client stops Nomad at the end of the `async with` block.
 
-Start Claude Code, approve the project server when prompted, and use `/mcp`
-to confirm the connection.
-:::
-
-:::{tab-item} URSA
-:selected:
-
-Add the gateway to the `mcp_servers` section of your URSA configuration:
-
-```yaml
-mcp_servers:
-  nomad-code-mode:
-    transport: stdio
-    command: uv
-    args:
-      - run
-      - nomad
-      - code-mode
-      - --config
-      - /absolute/path/to/gateway.yml
+```shell
+uv run python fastmcp_adapter.py
 ```
 
-See the [URSA configuration documentation](https://lanl.github.io/ursa/configuration/files-and-env/)
-for reusable configuration files and environment handling.
+For an [already-running HTTP server](#configure-the-nomad-server), use
+`Client("http://127.0.0.1:8000/mcp")` in the same script.
 
-Start URSA with `ursa --config ursa.yml`.
+:::{dropdown} 🔢 MNIST Example
+
+Here we call `classify_digit` with the same image as the MNIST CMX example.
+`Digit.model_validate(response.structured_content)` gives us the prediction as a
+`Digit`. Inside the `async with` block, you can also use `await client.list_tools()`
+to see the tool names and schemas, or call `classify_digit` again with another image.
+
+```{literalinclude} ../examples/mnist/classify_digit_fastmcp.py
+:language: python
+```
+
+From the repository root, run the
+{repo_file}`FastMCP script <docs/examples/mnist/classify_digit_fastmcp.py>`
+as a Python module. It launches Nomad with `mnist/nomad.yml`.
+
+```shell
+uv run --directory docs/examples python -m mnist.classify_digit_fastmcp
+```
+
+The client prints a JSON object with `digit` and `logits`. With the same
+checkpoint, these fields match the CMX `result`.
 :::
-::::
-
-For a fuller worked example using `WellFormat` inputs and a PDE surrogate, see
-the {doc}`Nomad Inference notebook </guides/nomad_inference>`.
 
 
-## Demo Deployment Additions
-
-If you are wiring a new model into the repository's demo deployment scaffold,
-update these files together:
-
-- {repo_file}`container/demo/nomad.yml <container/demo/nomad.yml>`:
-  add your `fmod_models` entry with `env` set to your model package, for
-  example a Git direct reference such as
-  `my-pkg @ git+https://example.org/my-org/my-pkg.git@v1.2`. Nomad builds that
-  model its own environment, so its dependencies never touch the demo's. Add
-  any helper `tools` entries and `tool_manager` settings needed for batching
-  or queue depth.
-- {repo_file}`container/demo/pyproject.toml <container/demo/pyproject.toml>`:
-  only for code that runs in the server's own environment, such as `tools`
-  callables. Add the package to `dependencies`, with a matching
-  `[tool.uv.sources]` entry if it comes from Git or a local checkout.
-- {repo_file}`container/model-card.md <container/model-card.md>`:
-  use this template when you are shipping a local model directory that needs a
-  model card in the exported bundle.
-
-Paths in
-{repo_file}`container/demo/nomad.yml <container/demo/nomad.yml>`
-are resolved relative to that file. During image builds,
-{ref}`the demo image build process <building-the-image>`
-runs `nomad export` before building the container, so local model assets
-referenced by `name_or_path` are copied into the build context automatically.
-
-For the full demo deployment workflow, see the
-{doc}`Deployment Guide </deployments/guide>`.
-
+[SEP-986]: https://modelcontextprotocol.io/seps/986-specify-format-for-tool-names
 [uv]: https://docs.astral.sh/uv/
+[MCP]: https://modelcontextprotocol.io
 [MCP Inspector]: https://modelcontextprotocol.io/docs/tools/inspector
 [codex]: https://chatgpt.com/codex/
 [claude-code]: https://code.claude.com/docs/en/overview

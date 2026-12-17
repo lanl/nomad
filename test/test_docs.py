@@ -88,7 +88,7 @@ def test_reference_config_yaml_examples_are_valid() -> None:
 
 def test_model_builder_yaml_examples_are_valid() -> None:
     counts = _validate_classified_yaml_blocks(Path("docs/guides/model-builder.md"))
-    assert counts == {"server": 1, "gateway": 1, "external": 1}
+    assert counts == {"server": 2, "gateway": 1, "external": 0}
 
 
 def test_metric_docs_table_is_generated_from_definitions() -> None:

@@ -54,3 +54,40 @@ system. Install any organization-specific certificate authorities in the
 system trust store before connecting to private model registries, repositories,
 or MCP servers. For containers, see
 [Passing Custom CA Certificates to the Image](../deployments/guide.md#passing-custom-ca-certificates-to-the-image).
+
+
+## Writing Documentation
+
+### Cross Referencing
+
+For Python objects, use the full dotted path. Prefix it with `~` to display only
+the target name.
+
+| Target | MyST examples |
+| --- | --- |
+| Python class | `` {py:class}`nomad.hub.RepoSpec` `` or `` {py:class}`~nomad.hub.RepoSpec` `` |
+| Python function | `` {py:func}`nomad.testing.tensors` `` or `` {py:func}`~nomad.testing.tensors` `` |
+| Python method | `` {py:meth}`nomad.hub.RepoSpec.parse` `` or `` {py:meth}`~nomad.hub.RepoSpec.parse` `` |
+| External Sphinx target | `` {external:py:class}`pathlib.Path` `` |
+| Target in a named inventory | `` {external+pytest:ref}`pytest fixtures <how-to-fixtures>` `` |
+| Nomad docs page (path from `docs/`, omit extension) | `` {doc}`/guides/testing` `` |
+| File in this Nomad revision | `` {repo_file}`container/model-card.md` `` |
+| Model Context Protocol docs | `` {mcp}`docs/tools/inspector` `` |
+| uv docs | `` {uv}`getting-started/installation/` `` |
+
+### Method summaries
+
+Use `method-summary` with a fully qualified class name to list its public methods,
+including inherited methods, with links and docstring summaries.
+
+````markdown
+```{method-summary} nomad.hub.RepoSpec
+:match: to_*
+:header: Method, Description
+```
+````
+
+`:match:` accepts a shell-style pattern. Use `:decorator: pytest.fixture` to
+select methods by the decorator name as written in Python source. You can
+combine both filters or omit them. With `:header: Method`, the second column
+heading is blank. Omit `:header:` for a table without a header row.

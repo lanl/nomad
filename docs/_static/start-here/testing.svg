@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="256" viewBox="0 0 480 256" fill="none">
+  <title>Testing adapters</title>
+  <defs>
+    <linearGradient id="chip" x1="111" y1="66" x2="236" y2="191" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#215479"/>
+      <stop offset="1" stop-color="#0d2842"/>
+    </linearGradient>
+    <g id="pass">
+      <circle r="20" fill="#123d48" stroke="#77d6c3" stroke-width="1.5"/>
+      <path d="m-9 0 6 6 12-13" stroke="#95ecda" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </defs>
+  <ellipse cx="240" cy="223" rx="151" ry="9" fill="#467b9d" opacity=".1"/>
+  <circle cx="240" cy="128" r="101" stroke="#64a7ca" stroke-opacity=".2"/>
+  <circle cx="240" cy="128" r="80" stroke="#64a7ca" stroke-opacity=".15" stroke-dasharray="3 7"/>
+  <g stroke="#62b5cc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M234 104h24l32-38h46"/>
+    <path d="M234 128h102"/>
+    <path d="M234 152h24l32 38h46"/>
+  </g>
+  <g stroke="#69adcd" stroke-width="4" stroke-linecap="round">
+    <path d="M137 55v13m24-13v13m24-13v13m24-13v13"/>
+    <path d="M137 188v13m24-13v13m24-13v13m24-13v13"/>
+    <path d="M99 92h13m-13 24h13m-13 24h13m-13 24h13"/>
+  </g>
+  <rect x="112" y="67" width="122" height="122" rx="14" fill="url(#chip)" stroke="#74b8d6" stroke-width="1.5"/>
+  <rect x="126" y="81" width="94" height="94" rx="8" fill="#12344e" stroke="#527f9e"/>
+  <g stroke-linejoin="round" stroke-width="1.5">
+    <path d="m173 97 27 16-27 16-27-16Z" fill="#80d8dd" stroke="#92dfe5"/>
+    <path d="m146 113 27 16v30l-27-16Z" fill="#215479" stroke="#6eb5d0"/>
+    <path d="m173 129 27-16v30l-27 16Z" fill="#173d54" stroke="#6eb5d0"/>
+  </g>
+  <circle cx="122" cy="179" r="2.5" fill="#85e5ce"/>
+  <use href="#pass" x="356" y="66"/>
+  <use href="#pass" x="356" y="128"/>
+  <use href="#pass" x="356" y="190"/>
+</svg>
